@@ -7,63 +7,69 @@ package org.yasvara.pentas.session
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioManager
+import android.provider.Settings
 import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.yasvara.pentas.data.AppSettings
 import org.yasvara.pentas.data.SystemSettings
+import org.yasvara.pentas.device.Ledger
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * System settings a game session borrows (auto brightness, ringer, DND, three-finger
- * screenshot) and gives
- * back. The originals are persisted, so a process death mid-game still restores them on the
- * next session start.
+ * screenshot) and gives back. The originals live in the [Ledger], so a ":ui" death mid-game
+ * still restores them from the next process, and one the user changed mid-game is left alone.
  */
 @Singleton
 class SessionTweaks @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settings: AppSettings,
     private val system: SystemSettings,
+    private val ledger: Ledger,
 ) {
-    private val saved = context.getSharedPreferences("session_tweaks", Context.MODE_PRIVATE)
+    /** Where builds before the ledger kept the originals. */
+    private val legacy by lazy { context.getSharedPreferences("session_tweaks", Context.MODE_PRIVATE) }
     private val audio = context.getSystemService(AudioManager::class.java)
     private val notifications = context.getSystemService(NotificationManager::class.java)
 
     fun apply() {
         restore()
-        saved.edit {
-            putBoolean(K_ACTIVE, true)
+        val dndOff = notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
+        ledger.edit {
             if (settings.noAutoBrightness) {
-                putBoolean(K_AUTO_BRIGHTNESS, system.autoBrightness)
-                system.autoBrightness = false
+                hold(AUTO_BRIGHTNESS, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL.toString(), session = true)
             }
             if (settings.ringerMode != RINGER_KEEP) {
-                putInt(K_RINGER, audio.ringerModeInternal)
-                audio.ringerModeInternal = settings.ringerMode
+                hold(Ledger.Target.Ringer, settings.ringerMode.toString(), session = true)
             }
-            if (settings.noThreeScreenshot) {
-                putInt(K_THREE_SCREENSHOT, system.threeScreenshot)
-                system.threeScreenshot = 0
-            }
-            if (settings.autoDnd && notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL) {
-                putInt(K_DND, NotificationManager.INTERRUPTION_FILTER_ALL)
-                notifications.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+            if (settings.noThreeScreenshot) hold(THREE_SCREENSHOT, "0", session = true)
+            if (settings.autoDnd && dndOff) {
+                hold(Ledger.Target.Dnd, NotificationManager.INTERRUPTION_FILTER_PRIORITY.toString(), session = true)
             }
         }
     }
 
     fun restore() {
-        if (!saved.getBoolean(K_ACTIVE, false)) return
-        if (saved.contains(K_AUTO_BRIGHTNESS)) system.autoBrightness = saved.getBoolean(K_AUTO_BRIGHTNESS, true)
-        if (saved.contains(K_RINGER)) audio.ringerModeInternal = saved.getInt(K_RINGER, AudioManager.RINGER_MODE_NORMAL)
-        if (saved.contains(K_THREE_SCREENSHOT)) system.threeScreenshot = saved.getInt(K_THREE_SCREENSHOT, 0)
-        if (saved.contains(K_DND)) notifications.setInterruptionFilter(saved.getInt(K_DND, NotificationManager.INTERRUPTION_FILTER_ALL))
-        saved.edit { clear() }
+        restoreLegacy()
+        ledger.edit { TWEAKS.forEach { release(it) } }
+    }
+
+    private fun restoreLegacy() {
+        if (!legacy.getBoolean(K_ACTIVE, false)) return
+        if (legacy.contains(K_AUTO_BRIGHTNESS)) system.autoBrightness = legacy.getBoolean(K_AUTO_BRIGHTNESS, true)
+        if (legacy.contains(K_RINGER)) audio.ringerModeInternal = legacy.getInt(K_RINGER, AudioManager.RINGER_MODE_NORMAL)
+        if (legacy.contains(K_THREE_SCREENSHOT)) system.threeScreenshot = legacy.getInt(K_THREE_SCREENSHOT, 0)
+        if (legacy.contains(K_DND)) notifications.setInterruptionFilter(legacy.getInt(K_DND, NotificationManager.INTERRUPTION_FILTER_ALL))
+        legacy.edit(commit = true) { clear() }
     }
 
     private companion object {
         const val RINGER_KEEP = 3
+        val AUTO_BRIGHTNESS = Ledger.Target.SystemSetting(Settings.System.SCREEN_BRIGHTNESS_MODE, null)
+        val THREE_SCREENSHOT = Ledger.Target.SystemSetting(SystemSettings.KEY_THREE_SCREENSHOT, "0")
+        val TWEAKS = listOf(AUTO_BRIGHTNESS, Ledger.Target.Ringer, THREE_SCREENSHOT, Ledger.Target.Dnd)
+
         const val K_ACTIVE = "active"
         const val K_AUTO_BRIGHTNESS = "auto_brightness"
         const val K_RINGER = "ringer"

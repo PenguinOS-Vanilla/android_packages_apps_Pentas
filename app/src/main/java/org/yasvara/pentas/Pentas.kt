@@ -7,6 +7,7 @@ package org.yasvara.pentas
 import android.app.Application
 import android.content.Context
 import android.os.Process
+import android.util.Log
 import androidx.core.content.edit
 import dagger.hilt.android.HiltAndroidApp
 import org.yasvara.pentas.cache.AppIconCache
@@ -14,12 +15,13 @@ import org.yasvara.pentas.cache.BannerBitmapCache
 import javax.inject.Inject
 
 /**
- * On-demand Pentas UI and game-session process. Thermal policy and touch orientation live in
- * system_server, and user clock caps are persisted to mi_thermal_engine via system properties,
- * so this process stays unloaded when no game/video session or Pentas screen is open.
+ * The persistent main process runs only the control plane ([ControlPlane]): on PenguinOS no
+ * system_server service applies thermal profiles, touch orientation or the global clocks.
+ * Screens and game sessions live in ":ui".
  */
 @HiltAndroidApp(Application::class)
 class Pentas : Hilt_Pentas() {
+    @Inject lateinit var control: dagger.Lazy<ControlPlane>
     @Inject lateinit var banners: BannerBitmapCache
     @Inject lateinit var icons: AppIconCache
 
@@ -34,6 +36,9 @@ class Pentas : Hilt_Pentas() {
     override fun onCreate() {
         super.onCreate()
         recovery.edit { putInt(KEY_RESTARTS, 0) }
+        if (getProcessName() != packageName) return
+        // The control plane must never take the persistent process down with it.
+        runCatching { control.get().start() }.onFailure { Log.e(TAG, "Control plane failed to start", it) }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -53,6 +58,7 @@ class Pentas : Hilt_Pentas() {
     }
 
     private companion object {
+        const val TAG = "Pentas"
         const val KEY_RESTARTS = "restart_attempts"
     }
 }

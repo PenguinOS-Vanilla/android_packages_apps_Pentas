@@ -79,6 +79,7 @@ import org.yasvara.pentas.ui.tuning.KelirCompare
 import org.yasvara.pentas.ui.tuning.LocalTunerPreview
 import org.yasvara.pentas.ui.tuning.TunerPreviewCard
 import org.yasvara.pentas.overlay.capture.HideFromCapture
+import org.yasvara.pentas.device.Ledger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -92,6 +93,7 @@ import kotlin.math.roundToInt
 class Sidebar @Inject constructor(
     @ApplicationContext private val context: Context,
     private val overlay: Overlay,
+    private val ledger: Ledger,
 ) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val main = Handler(Looper.getMainLooper())
@@ -279,10 +281,9 @@ class Sidebar @Inject constructor(
     private fun applyGestureLock(locked: Boolean) {
         val enabled = locked && pkg != null && mode == SidebarMode.MODE_GAME
         state.gestureLock.value = enabled
+        // Journaled: DisplayPolicy applies the lock everywhere, so a dead session must not leave it.
         runCatching {
-            Settings.Secure.putIntForUser(
-                context.contentResolver, KEY_GESTURE_LOCK, if (enabled) 1 else 0, UserHandle.USER_CURRENT,
-            )
+            ledger.edit { if (enabled) hold(GESTURE_LOCK, "1", session = true, orig = "0") else reset(GESTURE_LOCK, "0") }
         }
     }
 
@@ -714,6 +715,7 @@ class Sidebar @Inject constructor(
     companion object {
         /** PenguinOS DisplayPolicy's gesture lock (Settings.Secure int). */
         const val KEY_GESTURE_LOCK = "ax_gaming_gesture_lock"
+        val GESTURE_LOCK = Ledger.Target.SecureSetting(KEY_GESTURE_LOCK, "0")
         private const val CLOSE_TIMEOUT_MS = 500L
         private const val SNAP_MS = 240L
         private const val FULL_PANEL_DP = 388

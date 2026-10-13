@@ -31,6 +31,7 @@ import org.yasvara.pentas.data.PerAppSettingStore
 import org.yasvara.pentas.data.SettingsIO
 import org.yasvara.pentas.data.fpsstats.FpsStatsCollector
 import org.yasvara.pentas.data.fpsstats.FpsStatsRepository
+import org.yasvara.pentas.device.Ledger
 import org.yasvara.pentas.luwes.Luwes
 import org.yasvara.pentas.overlay.OverlayState
 import org.yasvara.pentas.overlay.Sidebar
@@ -69,6 +70,7 @@ class SessionService : Hilt_SessionService() {
     @Inject lateinit var io: SettingsIO
     @Inject lateinit var banners: BannerBitmapCache
     @Inject lateinit var icons: AppIconCache
+    @Inject lateinit var ledger: Ledger
 
     private val binder = Binder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -78,12 +80,16 @@ class SessionService : Hilt_SessionService() {
 
     private val screenOn = object : BroadcastReceiver() {
         // The panel drops back to its base report rate across suspend.
-        override fun onReceive(c: Context, i: Intent) = touch.onScreenOn()
+        override fun onReceive(c: Context, i: Intent) = step("touch screen on") { touch.onScreenOn() }
     }
 
     override fun onCreate() {
         super.onCreate()
-        tiles.init()
+        // A ":ui" death mid-game skips onDestroy, and the recreated service has no session to
+        // stop: give back what the dead one changed before anything else starts.
+        step("heal") { ledger.healDeadSession() }
+        step("tweak restore") { tweaks.restore() }
+        step("tiles") { tiles.init() }
         state.onGestureLock = sidebar::setGestureLock
         state.onStatsRecord = ::recordStats
         registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
@@ -110,51 +116,57 @@ class SessionService : Hilt_SessionService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        sidebar.onConfigurationChanged()
+        step("sidebar configuration") { sidebar.onConfigurationChanged() }
     }
 
     private fun start(pkg: String, mode: Int) {
         if (session.isLive) stop()
         Log.i(TAG, "Start ${SidebarMode.toString(mode)} $pkg")
+        step("session ledger") { ledger.beginSession() }
         session.start(pkg, mode)
-        tweaks.restore()
+        step("tweak restore") { tweaks.restore() }
         if (mode == SidebarMode.MODE_GAME) startGame(pkg)
-        sidebar.start(pkg, mode)
+        step("sidebar start") { sidebar.start(pkg, mode) }
         publish(pkg, mode)
     }
 
     /** Video and game sessions only touch the hardware for games. */
     private fun startGame(pkg: String) {
-        runCatching { luwes.onSessionStart(pkg) }
-        setBoost(true)
+        step("luwes") { luwes.onSessionStart(pkg) }
+        step("boost") { setBoost(true) }
         io.setProp(PROP_SCHED_LIB, pkg)
-        tweaks.apply()
-        perApp.applySession(pkg)
-        perf.applyForGame(pkg)
-        touch.onGameStart(pkg)
-        charging.applyActiveProfile(pkg)
-        wifiLock.acquire(pkg)
-        network.start()
-        widgets.start()
-        calls.start()
+        step("tweaks") { tweaks.apply() }
+        step("per-app settings") { perApp.applySession(pkg) }
+        step("clocks") { perf.applyForGame(pkg) }
+        step("touch") { touch.onGameStart(pkg) }
+        step("charging") { charging.applyActiveProfile(pkg) }
+        step("wifi lock") { wifiLock.acquire(pkg) }
+        step("network") { network.start() }
+        step("widgets") { widgets.start() }
+        step("calls") { calls.start() }
     }
 
     private fun stopGame(pkg: String?) {
-        recordStats(false)
-        calls.stop()
-        widgets.stop()
-        network.stop()
-        wifiLock.release()
-        charging.applyActiveProfile(null)
-        touch.onGameStop()
-        perf.applyGlobal()
-        perApp.clearSession(pkg)
+        step("stats") { recordStats(false) }
+        step("calls") { calls.stop() }
+        step("widgets") { widgets.stop() }
+        step("network") { network.stop() }
+        step("wifi lock") { wifiLock.release() }
+        step("charging") { charging.applyActiveProfile(null) }
+        step("touch") { touch.onGameStop() }
+        step("clocks") { perf.applyGlobal() }
+        step("per-app settings") { perApp.clearSession(pkg) }
         // Hide HUD is for one session's footage, never the next start, unless it was asked
         // while the game ran unarmed and waits for that start.
-        pkg?.let { runCatching { luwes.onSessionEnd(it) } }
-        tweaks.restore()
+        pkg?.let { step("luwes") { luwes.onSessionEnd(it) } }
+        step("tweak restore") { tweaks.restore() }
         io.setProp(PROP_SCHED_LIB, "none")
-        setBoost(false)
+        step("boost") { setBoost(false) }
+    }
+
+    /** Runs one backend step; a failing backend must not take the session down with it. */
+    private inline fun step(name: String, block: () -> Unit) {
+        runCatching(block).onFailure { Log.w(TAG, "$name failed", it) }
     }
 
     /** Playback started or stopped in the same app; a game never changes mode. */
@@ -162,17 +174,20 @@ class SessionService : Hilt_SessionService() {
         if (session.mode == mode) return
         val pkg = session.currentPackage ?: return
         session.start(pkg, mode)
-        sidebar.modeChanged(mode)
+        step("sidebar mode change") { sidebar.modeChanged(mode) }
     }
 
     private fun stop() {
         val pkg = session.currentPackage ?: return
         Log.i(TAG, "Stop $pkg")
-        sidebar.end()
+        // Sidebar/window teardown must not prevent hardware/session restoration.
+        step("sidebar end") { sidebar.end() }
         if (session.isGame) stopGame(pkg)
-        fps.reset()
+        step("fps reset") { fps.reset() }
         session.stop()
         publish(null, SidebarMode.MODE_NONE)
+        // Whatever a step above failed to give back goes back now.
+        step("session ledger") { ledger.endSession() }
     }
 
     private fun recordStats(on: Boolean) {
@@ -205,13 +220,13 @@ class SessionService : Hilt_SessionService() {
 
     /** Read by Laras's Pentas tile: the live app and the last game played. */
     private fun publish(live: String?, mode: Int) = runCatching {
-        Settings.System.putString(contentResolver, KEY_SESSION_LIVE, live.orEmpty())
+        ledger.edit { if (live != null) hold(SESSION_LIVE, live, session = true, orig = "") else reset(SESSION_LIVE, "") }
         if (live != null && mode == SidebarMode.MODE_GAME) Settings.System.putString(contentResolver, KEY_LAST_GAME, live)
     }
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(screenOn) }
-        stop()
+        step("stop") { stop() }
         banners.evictAll()
         icons.clear()
         scope.cancel()
@@ -224,6 +239,7 @@ class SessionService : Hilt_SessionService() {
         const val HOST = "session"
         const val KEY_SESSION_LIVE = "pentas_session_live"
         const val KEY_LAST_GAME = "pentas_last_game"
+        private val SESSION_LIVE = Ledger.Target.SystemSetting(KEY_SESSION_LIVE, "")
         /** Read by init: the game process that gets the extra scheduler library. */
         private const val PROP_SCHED_LIB = "persist.sys.pentas.sched_lib_extra"
     }
