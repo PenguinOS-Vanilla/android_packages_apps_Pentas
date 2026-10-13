@@ -697,7 +697,7 @@ fun AppsPage() {
                             o.shortcuts.pin(o.session.mode, app.packageName)
                         } else {
                             o.shortcuts.recordLaunch(app.packageName)
-                            openInWindow(app.packageName, iconBounds)
+                            openInWindow(view.context, app.packageName, iconBounds)
                         }
                         o.state.home()
                     }.padding(horizontal = 8.dp),

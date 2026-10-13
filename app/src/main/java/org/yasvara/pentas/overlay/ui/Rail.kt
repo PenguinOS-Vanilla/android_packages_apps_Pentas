@@ -248,7 +248,7 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
                         .clickable {
                             haptics.play(HapticToken.TapLight)
                             o.shortcuts.recordLaunch(app.packageName)
-                            openInWindow(app.packageName, iconBounds)
+                            openInWindow(view.context, app.packageName, iconBounds)
                             close()
                         },
                     contentAlignment = Alignment.Center,
@@ -293,7 +293,7 @@ private fun StaticShortcutIcon(app: AppRef, showRecentDot: Boolean, close: () ->
                 .clickable {
                     haptics.play(HapticToken.TapLight)
                     o.shortcuts.recordLaunch(app.packageName)
-                    openInWindow(app.packageName, iconBounds)
+                    openInWindow(view.context, app.packageName, iconBounds)
                     close()
                 },
             contentAlignment = Alignment.Center,
