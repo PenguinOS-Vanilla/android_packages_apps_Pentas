@@ -70,6 +70,59 @@ class AppListStateTest {
     }
 
     @Test
+    fun gameSpaceCodecMatchesGameListManager() {
+        // GameListManager keeps only pkg=digits entries with a plain package name.
+        assertEquals(mapOf("a.b" to 1, "c" to 2), GameSpaceCodec.parseGames("a.b=1;bad pkg=1;c=2;d=x;e;=1;f=1=2"))
+        assertEquals(setOf("a", "b.c"), GameSpaceCodec.parseDenied(" a ;b.c;;bad-pkg"))
+        assertEquals(emptyMap<String, Int>(), GameSpaceCodec.parseGames(null))
+        assertEquals("a=1;b=2", GameSpaceCodec.formatGames(linkedMapOf("a" to 1, "b" to 2)))
+        assertEquals("a;b", GameSpaceCodec.formatDenied(linkedSetOf("a", "b")))
+    }
+
+    @Test
+    fun gameSpaceNeverWritesZeroOrSpaces() {
+        // Any listed package is a game to GameListManager, so "=0" would mean "is a game".
+        assertEquals("a=1", GameSpaceCodec.formatGames(mapOf("a" to 0)))
+        val lists = GameSpaceLists(games = linkedMapOf("com.game" to 2, "com.chat" to 1))
+            .withGame("com.game", game = false, detected = true)
+            .withGame("com.chat", game = false, detected = false)
+            .withGame("com.new", game = true, detected = false)
+        val games = GameSpaceCodec.formatGames(lists.games)
+        val denied = GameSpaceCodec.formatDenied(lists.denied)
+        assertEquals("com.new=1", games)
+        assertEquals("com.game;com.chat", denied)
+        assertFalse(games.contains(' ') || denied.contains(' ') || games.contains("=0"))
+    }
+
+    @Test
+    fun gameSpaceMovesLandOnTheAskedKind() {
+        val starts = listOf(
+            GameSpaceLists(),
+            GameSpaceLists(games = mapOf("com.game" to 2)),
+            GameSpaceLists(games = mapOf("com.chat" to 1), denied = setOf("com.game")),
+        )
+        for (start in starts) for (auto in listOf(true, false)) for (app in apps) for (game in listOf(true, false)) {
+            val moved = start.withGame(app.pkg, game, detected = app.game)
+            val state = AppListState(games = moved.entries(), autoGames = auto)
+            assertEquals("$app game=$game from $start", game, state.kindOf(app) == AppKind.GAME)
+            // A listed game keeps its mode; putting one back lifts the removal.
+            if (game) {
+                assertEquals(start.games[app.pkg] ?: GameSpaceCodec.MODE_STANDARD, moved.games[app.pkg])
+                assertFalse(app.pkg in moved.denied)
+            }
+        }
+    }
+
+    @Test
+    fun detectedGamesSkipRemovedOnes() {
+        val lists = GameSpaceLists(games = mapOf("a" to 1), denied = setOf("b"))
+            .withDetected(listOf("a", "b", "c", "bad pkg"))
+        assertEquals(mapOf("a" to 1, "c" to GameSpaceCodec.MODE_PERFORMANCE), lists.games)
+        assertEquals(setOf("b"), lists.denied)
+        assertTrue(lists.withDetected(listOf("a", "b")) == lists)
+    }
+
+    @Test
     fun gameWinsOverTheVideoList() {
         val s = AppListState(games = mapOf("com.player" to true), videos = mapOf("com.player" to true))
         assertEquals(AppKind.GAME, s.kindOf(player))
