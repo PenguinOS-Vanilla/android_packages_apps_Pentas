@@ -4,19 +4,24 @@
  */
 package org.yasvara.pentas.data
 
+import android.app.GameManager
+import android.app.GameModeConfiguration
 import android.content.Context
 import android.os.Parcel
 import android.os.ServiceManager
 import android.os.UserHandle
 import android.provider.Settings
+import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.yasvara.pentas.data.settings.TouchSettingsStore
+import org.yasvara.pentas.device.PlatformSupport
 import org.yasvara.pentas.display.DisplayColorManager
 import org.yasvara.pentas.luwes.Luwes
 import org.yasvara.pentas.session.ActiveSessionStore
 import org.yasvara.pentas.thermal.ThermalProfiles
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 /**
  * Per-game settings stored as `{"<pkg>": value}` maps in Settings.System. Setters apply to the
@@ -33,9 +38,68 @@ class PerAppSettingStore @Inject constructor(
     private val display by lazy { DisplayColorManager.get(context) }
     private fun live(pkg: String) = session.currentPackage == pkg
 
-    /** Render scale; system_server resizes the game's buffers from this key. */
-    fun resolution(pkg: String) = io.getPerAppString(KEY_RESOLUTION, pkg, "1.0")
-    fun setResolution(pkg: String, factor: String) = io.putPerApp(KEY_RESOLUTION, pkg, factor.takeIf { it != "1.0" })
+    /**
+     * Render scale. Yasvara's PentasService resizes the game's buffers live from [KEY_RESOLUTION]
+     * and can supersample. Elsewhere GameManagerService applies it through the game's custom
+     * game mode on the next start, and keeps it across reboots; the key is written too, so the
+     * choice carries over once PentasService exists.
+     */
+    fun resolution(pkg: String) = resolutionState(pkg).scale.toString()
+
+    /** Blocking (GameManager binder calls): call off main. */
+    fun resolutionState(pkg: String): RenderResolutionState {
+        if (PlatformSupport.pentasService) {
+            return RenderResolutionState(
+                scale = normalizeRenderScale(io.getPerAppString(KEY_RESOLUTION, pkg, "1.0"), SUPERSAMPLE_MAX),
+                available = true, live = true, max = SUPERSAMPLE_MAX,
+            )
+        }
+        return runCatching {
+            val games = context.getSystemService(GameManager::class.java)
+                ?: return@runCatching RenderResolutionState(unavailableReason = "Render resolution is unavailable on this ROM.")
+            val info = games.getGameModeInfo(pkg)
+                ?: return@runCatching RenderResolutionState(unavailableReason = "Android does not support render resolution for this app.")
+            val scale = if (info.activeGameMode == GameManager.GAME_MODE_CUSTOM) {
+                info.getGameModeConfiguration(GameManager.GAME_MODE_CUSTOM)?.scalingFactor ?: 1f
+            } else 1f
+            val available = GameManager.GAME_MODE_CUSTOM in info.availableGameModes && info.isDownscalingAllowed
+            RenderResolutionState(
+                scale = normalizeRenderScale(scale.toString()),
+                available = available,
+                unavailableReason = if (available) null else "This game does not allow render resolution changes.",
+            )
+        }.getOrElse {
+            Log.w("Pentas", "Render resolution support for $pkg could not be checked", it)
+            RenderResolutionState(unavailableReason = "Render resolution is unavailable on this ROM.")
+        }
+    }
+
+    /** Blocking: call off main. False when the scale could not be applied. */
+    fun setResolution(pkg: String, factor: String): Boolean {
+        val state = resolutionState(pkg)
+        if (!state.available) return false
+        val scale = normalizeRenderScale(factor, state.max)
+        if (!state.live && !applyResolution(pkg, scale)) return false
+        io.putPerApp(KEY_RESOLUTION, pkg, encodeRenderScale(scale, state.max).takeIf { it != "1.0" })
+        return true
+    }
+
+    /** Takes effect the next time the game starts; GameManagerService keeps it across reboots. */
+    private fun applyResolution(pkg: String, scale: Float): Boolean =
+        runCatching {
+            val games = context.getSystemService(GameManager::class.java) ?: return@runCatching false
+            val safeScale = normalizeRenderScale(scale.toString())
+            if (safeScale < 1f) {
+                games.updateCustomGameModeConfiguration(
+                    pkg, GameModeConfiguration.Builder().setScalingFactor(safeScale).build(),
+                )
+                games.setGameMode(pkg, GameManager.GAME_MODE_CUSTOM)
+            } else if (games.getGameMode(pkg) == GameManager.GAME_MODE_CUSTOM) {
+                games.setGameMode(pkg, GameManager.GAME_MODE_STANDARD)
+            }
+            val applied = resolutionState(pkg)
+            applied.available && abs(applied.scale - safeScale) < 0.001f
+        }.onFailure { Log.w("Pentas", "Render scale for $pkg not applied", it) }.getOrDefault(false)
 
     fun displayStyle(pkg: String) = io.getPerAppInt(KEY_DISPLAY_STYLE, pkg, 0)
     fun setDisplayStyle(pkg: String, mode: Int) {
@@ -97,6 +161,7 @@ class PerAppSettingStore @Inject constructor(
 
     fun removeAllForPackage(pkg: String) {
         listOf(KEY_RESOLUTION, KEY_DISPLAY_STYLE, ThermalProfiles.KEY_APP_PROFILES, KEY_HENTAK, KEY_HENTAK_SENS, KEY_HENTAK_SOURCE).forEach { io.putPerApp(it, pkg, null) }
+        if (!PlatformSupport.pentasService) applyResolution(pkg, 1f)
         touch.removeAll(pkg)
         setGpuComposition(pkg, false)
         luwes.clear(pkg)
@@ -104,6 +169,9 @@ class PerAppSettingStore @Inject constructor(
 
     companion object {
         const val KEY_RESOLUTION = "pentas_game_resolution"
+
+        /** PentasService supersamples up to 2×. */
+        private const val SUPERSAMPLE_MAX = 2f
         const val KEY_DISPLAY_STYLE = "pentas_display_style"
         const val KEY_GPU_COMPOSITION = "disable_hw_overlays_apps"
         const val KEY_HENTAK = "pentas_hentak"

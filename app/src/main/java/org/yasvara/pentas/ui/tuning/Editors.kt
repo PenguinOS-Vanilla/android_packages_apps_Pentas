@@ -51,6 +51,8 @@ import kotlinx.coroutines.withContext
 import org.yasvara.pentas.audio.DolbyBridge
 import org.yasvara.pentas.data.AngleDriver
 import org.yasvara.pentas.data.PerAppSettingStore
+import org.yasvara.pentas.data.RenderResolutionState
+import org.yasvara.pentas.data.encodeRenderScale
 import org.yasvara.pentas.thermal.PerfTuner
 import org.yasvara.pentas.touch.GameTouchModeManager
 import org.yasvara.pentas.touch.RateMeter
@@ -71,6 +73,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import org.yasvara.pentas.device.PlatformSupport
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 
 private fun factor(f: Float): String =
     if (abs(f - 1f) < 0.001f) "1.0" else "%.2f".format(f).trimEnd('0').trimEnd('.').let { if ('.' in it) it else "$it.0" }
@@ -95,27 +99,76 @@ private const val ALIH_TARGET = "alih_target_language"
 fun GraphicsEditor(pkg: String, game: Boolean = true) {
     val t = rememberTuning()
     val ctx = LocalContext.current
-    var scale by remember(pkg) { mutableFloatStateOf(t.perApp().resolution(pkg).toFloatOrNull() ?: 1f) }
+    val perApp = t.perApp()
+    val scope = rememberCoroutineScope()
+    var resolution by remember(pkg) { mutableStateOf<RenderResolutionState?>(null) }
+    var scale by remember(pkg) { mutableFloatStateOf(1f) }
+    var applying by remember(pkg) { mutableStateOf(false) }
+    var resolutionError by remember(pkg) { mutableStateOf<String?>(null) }
     val screen = remember {
         val b = ctx.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
         max(b.width(), b.height()) to min(b.width(), b.height())
     }
-    fun commit(f: Float) { scale = f; t.perApp().setResolution(pkg, factor(f)) }
+    LaunchedEffect(pkg, game) {
+        if (game) {
+            val state = withContext(Dispatchers.IO) { perApp.resolutionState(pkg) }
+            resolution = state
+            scale = state.scale
+        }
+    }
+    // GameManager calls are binder calls: apply off main, then show what actually took.
+    fun commit(f: Float) {
+        val max = resolution?.max ?: 1f
+        if (resolution?.available != true || applying) return
+        applying = true
+        scope.launch {
+            val (applied, state) = withContext(Dispatchers.IO) {
+                perApp.setResolution(pkg, encodeRenderScale(f, max)) to perApp.resolutionState(pkg)
+            }
+            resolution = state
+            scale = state.scale
+            resolutionError = if (applied) null else "Couldn't apply render resolution. Try again."
+            applying = false
+        }
+    }
 
     if (game) Block(padding = 10.dp) {
-        SettingRow("Render resolution", tag = { LiveTag() }, value = "%.2f×".format(scale))
-        ScaleFigure(scale, screen)
-        Segmented(
-            RENDER_PRESETS,
-            selected = RENDER_PRESETS.firstOrNull { abs(it.second - scale) < 0.005f }?.second ?: 0f,
-            onSelect = ::commit,
-        )
-        Slider(min(scale, 1f), { scale = it }, range = 0.25f..1f, steps = 14, onCommit = ::commit)
-        SettingRow("Supersampling") {}
-        Segmented(
-            listOf("Off" to 1f) + SSAA.map { "${factor(it)}×" to it },
-            selected = SSAA.firstOrNull { it == scale } ?: 1f,
-            onSelect = { if (it > 1f || scale > 1f) commit(it) },
+        val state = resolution
+        val ready = state?.available == true && !applying
+        SettingRow("Render resolution", tag = {
+            when {
+                state == null -> Tag("Checking")
+                !state.available -> Tag("Unavailable", warn = true)
+                applying -> Tag("Applying")
+                state.live -> LiveTag()
+                else -> RestartTag()
+            }
+        }, value = "%.2f×".format(scale))
+        if (state?.available == true) {
+            ScaleFigure(scale, screen)
+            Segmented(
+                RENDER_PRESETS,
+                selected = RENDER_PRESETS.firstOrNull { abs(it.second - scale) < 0.005f }?.second ?: 0f,
+                onSelect = { if (ready) commit(it) },
+            )
+        }
+        Slider(min(scale, 1f), { scale = it }, range = 0.25f..1f, steps = 14, onCommit = ::commit,
+            description = "Render resolution", enabled = ready)
+        // Supersampling needs PentasService; GameManager only scales down.
+        if (state != null && state.max > 1f) {
+            SettingRow("Supersampling") {}
+            Segmented(
+                listOf("Off" to 1f) + SSAA.map { "${factor(it)}×" to it },
+                selected = SSAA.firstOrNull { it == scale } ?: 1f,
+                onSelect = { if (ready && (it > 1f || scale > 1f)) commit(it) },
+            )
+        }
+        Text(
+            resolutionError ?: state?.unavailableReason
+                ?: if (state?.live == true) "Changes game rendering detail, not screen resolution."
+                else "Changes game rendering detail, not screen resolution. Fully close and reopen the game to apply.",
+            style = label(11.sp),
+            color = if (resolutionError == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
         )
     }
     // Upscale, texture and shading run in framefx.

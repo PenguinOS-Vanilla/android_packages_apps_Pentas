@@ -44,6 +44,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" />
     <uses-permission android:name="android.permission.CONTROL_DISPLAY_COLOR_TRANSFORMS" />
     <uses-permission android:name="android.permission.SET_ACTIVITY_WATCHER" />
+    <!-- Render resolution goes through GameManager's custom game mode on PenguinOS. -->
+    <uses-permission android:name="android.permission.MANAGE_GAME_MODE" />
     <uses-permission android:name="yasvara.permission.MANAGE_SWARA" />
 
     <!--
