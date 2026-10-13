@@ -140,8 +140,8 @@ class Sidebar @Inject constructor(
         handle?.let { h -> if (h.isAttachedToWindow) wm.updateViewLayout(h, handleParams) else runCatching { wm.addView(h, handleParams) } }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { s ->
             s.launch { snapshotFlow { settings.stayAwakeState.value }.collect(::keepScreenOn) }
+            s.launch { snapshotFlow { settings.lockBottomGestureState.value }.collect(::applyGestureLock) }
         }
-        setGestureLock(mode == SidebarMode.MODE_GAME && settings.lockBottomGesture)
         scheduleIdle()
         GameScreenshotUtil.registerOverlay(hide = { setVisible(false) }, show = { setVisible(true) })
     }
@@ -149,7 +149,7 @@ class Sidebar @Inject constructor(
     fun modeChanged(sessionMode: Int) {
         mode = sessionMode
         state.home()
-        setGestureLock(mode == SidebarMode.MODE_GAME && settings.lockBottomGesture)
+        applyGestureLock(settings.lockBottomGesture)
     }
 
     fun end() {
@@ -159,7 +159,7 @@ class Sidebar @Inject constructor(
         handle = null
         scope?.cancel(); scope = null
         main.removeCallbacksAndMessages(null)
-        setGestureLock(false)
+        applyGestureLock(false)
         pkg = null
         mode = SidebarMode.MODE_NONE
     }
@@ -266,11 +266,24 @@ class Sidebar @Inject constructor(
         }
     }
 
-    /** `pentas_gesture_lock = "<package>:2"` locks the home swipe for that game only. */
+    /** Save game-bar edits as the same preference used by the app settings screen. */
     fun setGestureLock(locked: Boolean) {
-        state.gestureLock.value = locked
-        val value = if (locked && pkg != null) "$pkg:2" else ""
-        Settings.Secure.putStringForUser(context.contentResolver, KEY_GESTURE_LOCK, value, UserHandle.USER_CURRENT)
+        settings.lockBottomGesture = locked
+        applyGestureLock(locked)
+    }
+
+    /**
+     * `ax_gaming_gesture_lock` is the platform switch DisplayPolicy reads to block the home swipe.
+     * Session teardown clears it without changing the saved preference.
+     */
+    private fun applyGestureLock(locked: Boolean) {
+        val enabled = locked && pkg != null && mode == SidebarMode.MODE_GAME
+        state.gestureLock.value = enabled
+        runCatching {
+            Settings.Secure.putIntForUser(
+                context.contentResolver, KEY_GESTURE_LOCK, if (enabled) 1 else 0, UserHandle.USER_CURRENT,
+            )
+        }
     }
 
     private fun setVisible(visible: Boolean) {
@@ -699,7 +712,8 @@ class Sidebar @Inject constructor(
     }
 
     companion object {
-        const val KEY_GESTURE_LOCK = "pentas_gesture_lock"
+        /** PenguinOS DisplayPolicy's gesture lock (Settings.Secure int). */
+        const val KEY_GESTURE_LOCK = "ax_gaming_gesture_lock"
         private const val CLOSE_TIMEOUT_MS = 500L
         private const val SNAP_MS = 240L
         private const val FULL_PANEL_DP = 388

@@ -25,6 +25,7 @@ class AppSettings(context: Context) {
     var noAutoBrightness by observable.boolean(KEY_AUTO_BRIGHTNESS_DISABLE, true)
     var autoDnd by observable.boolean(KEY_AUTO_DND, false)
     var lockBottomGesture by observable.boolean(KEY_LOCK_BOTTOM_GESTURE, false)
+    val lockBottomGestureState get() = observable.booleanState(KEY_LOCK_BOTTOM_GESTURE, false)
     var callsMode by observable.stringInt(KEY_CALLS_MODE, 0)
     /** AudioManager ringer mode for the session; 3 keeps the current one. */
     var ringerMode by observable.stringInt(KEY_RINGER_MODE, 3)

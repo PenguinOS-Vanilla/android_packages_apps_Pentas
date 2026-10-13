@@ -266,8 +266,8 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
                     listOf("0" to "Ring", "1" to "Answer", "2" to "Decline"))
                 SegmentRow(obs, "pentas_ringer_mode", "3", "Ringer",
                     listOf("0" to "Silent", "1" to "Vibrate", "2" to "Sound", "3" to "Keep"))
-                SwitchRow(obs, "pentas_lock_bottom_gesture", false, "Lock home swipe",
-                    "Swipe up twice within 1.5 s to leave. Side back always works")
+                SwitchRow(obs, AppSettings.KEY_LOCK_BOTTOM_GESTURE, false, "Lock home swipe",
+                    "Blocks the swipe that reveals the navigation bar in full-screen games. Side back still works")
                 SwitchRow(obs, "pentas_stay_awake", false, "Keep screen on", null)
                 SwitchRow(obs, "pentas_auto_brightness_disabled", true, "Lock brightness",
                     "Auto-brightness pauses in game", Position.LAST)
