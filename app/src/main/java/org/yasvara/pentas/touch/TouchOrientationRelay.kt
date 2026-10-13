@@ -38,7 +38,12 @@ class TouchOrientationRelay @Inject constructor(@ApplicationContext context: Con
         push(force = true)
     }
 
+    /** Runs on the persistent process's main thread: a HAL hiccup must not crash it. */
     private fun push(force: Boolean) {
+        runCatching { pushUnsafe(force) }.onFailure { Log.w(TAG, "Orientation push failed", it) }
+    }
+
+    private fun pushUnsafe(force: Boolean) {
         val rotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: return
         if (!force && rotation == sent) return
         if (XiaomiTouchFeatureClient.setTouchMode(XiaomiTouchFeatureClient.MODE_PANEL_ORIENTATION, rotation)) {

@@ -49,12 +49,13 @@
     <uses-permission android:name="yasvara.permission.MANAGE_SWARA" />
 
     <!--
-        Non-persistent: thermal policy and touch orientation live in system_server, and
-        mi_thermal_engine enforces user clock caps natively. This process starts only while a
-        game/video session is bound or the user opens Pentas, and stays at 0 KB when idle.
+        The persistent main process runs only the thermal and clock control plane, which
+        PenguinOS has no system_server service for. Activities and the session service live in
+        ":ui", so a crash or kill there never takes the control plane with it.
     -->
     <application
         android:name=".Pentas"
+        android:persistent="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/settings_title"
         android:supportsRtl="true"
@@ -62,6 +63,7 @@
         android:enableOnBackInvokedCallback="true">
         
         <activity
+            android:process=":ui"
             android:name=".app.LibraryActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
@@ -73,62 +75,74 @@
         </activity>
 
         <activity
+            android:process=":ui"
             android:name=".app.SettingsActivity"
             android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <activity
+            android:process=":ui"
             android:name=".app.GlobalActivity"
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <activity
+            android:process=":ui"
             android:name=".app.AppListsActivity"
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <activity
+            android:process=":ui"
             android:name=".app.GameActivity"
             android:exported="false" />
 
         <activity
+            android:process=":ui"
             android:name=".settings.fpsstats.FpsStatsActivity"
             android:exported="false"
             android:theme="@style/PentasTheme" />
 
         <activity
+            android:process=":ui"
             android:name=".settings.fpsstats.FpsStatsDetailActivity"
             android:exported="false"
             android:theme="@style/PentasTheme" />
 
         <activity
+            android:process=":ui"
             android:name=".settings.diagnostics.DiagnosticsActivity"
             android:exported="false"
             android:theme="@style/PentasTheme" />
 
         <activity
+            android:process=":ui"
             android:name=".thermal.custom.CustomProfileListActivity"
             android:exported="false"
             android:theme="@style/PentasTheme" />
 
         <activity
+            android:process=":ui"
             android:name=".thermal.custom.CustomProfileEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/PentasTheme" />
 
         <activity
+            android:process=":ui"
             android:name=".charging.ChargingProfileListActivity"
             android:exported="false"
             android:theme="@style/PentasTheme" />
 
         <activity
+            android:process=":ui"
             android:name=".charging.ChargingProfileEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/PentasTheme" />
 
         <activity
+            android:process=":ui"
             android:name=".touch.TouchDebuggerActivity"
             android:exported="false"
             android:screenOrientation="portrait"
@@ -137,6 +151,7 @@
 
         <!-- Bound by system_server once per session; not exported. -->
         <service
+            android:process=":ui"
             android:name=".session.SessionService"
             android:exported="false"
             android:configChanges="orientation|screenSize" />

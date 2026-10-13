@@ -32,7 +32,7 @@ class SettingsIO @Inject constructor(
     }
 
     fun setProp(name: String, value: String) {
-        runCatching { SystemProperties.set(name, value) }
+        trySetProp(name, value)
     }
 
     fun readPropLong(name: String, default: Long = 0L): Long =
@@ -52,4 +52,13 @@ class SettingsIO @Inject constructor(
 
     fun getPerAppBoolean(key: String, pkg: String, default: Boolean): Boolean =
         PerAppJson.getBoolean(read(key), pkg, default)
+
+    companion object {
+        /**
+         * The one place Pentas sets a property. It throws when SELinux or init refuses the set,
+         * and in the persistent process that would be a crash loop.
+         */
+        fun trySetProp(name: String, value: String): Boolean =
+            runCatching { SystemProperties.set(name, value) }.isSuccess
+    }
 }

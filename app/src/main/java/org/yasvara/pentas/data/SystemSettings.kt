@@ -35,7 +35,7 @@ class SystemSettings @Inject constructor(@ApplicationContext context: Context) {
         get() = Settings.System.getIntForUser(resolver, KEY_THREE_SCREENSHOT, 0, UserHandle.USER_CURRENT)
         set(value) { Settings.System.putIntForUser(resolver, KEY_THREE_SCREENSHOT, value, UserHandle.USER_CURRENT) }
 
-    private companion object {
+    companion object {
         const val KEY_THREE_SCREENSHOT = "three_finger_gesture"
     }
 }

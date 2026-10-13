@@ -5,11 +5,14 @@
 package org.yasvara.pentas.thermal
 
 import android.content.Context
-import android.os.SystemProperties
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import org.yasvara.pentas.data.SettingsIO
+import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.Ledger
 import org.yasvara.pentas.device.DeviceProfile
 import org.yasvara.pentas.device.DeviceProfiles
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +33,10 @@ import javax.inject.Singleton
  * sysfs write races — even across reboots while Pentas stays unloaded at 0 KB.
  */
 @Singleton
-class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
+class PerfTuner @Inject constructor(
+    @ApplicationContext context: Context,
+    private val ledger: Ledger,
+) {
 
     /**
      * One cpufreq policy. [policyIndex] is the kernel's `policyN`; [slot] is the 0-based
@@ -96,8 +102,11 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
     }
     /** Applies are serialised: they mutate held-node state and order writes against readbacks. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val scope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO.limitedParallelism(1) +
+            // An apply that throws must not take the persistent process down with it.
+            CoroutineExceptionHandler { _, e -> Log.e(TAG, "Clock apply failed", e) }
+    )
 
     private val deviceProfile: DeviceProfile by lazy { DeviceProfiles.get(context) }
 
@@ -165,7 +174,7 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
             val profile = loadProfile(packageName) ?: PerfProfile()
             _activeProfile.value = profile
             _activeScope.value = clockScope(packageName)
-            applyProfile(effectiveProfile(packageName))
+            applyProfile(effectiveProfile(packageName), session = true)
             if (!profile.isDefault) Log.i(TAG, "Applied perf profile for $packageName")
         }
     }
@@ -179,7 +188,7 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
             saveProfile(packageName, profile)
             if (packageName == activePackage) {
                 _activeProfile.value = profile
-                applyProfile(effectiveProfile(packageName))
+                applyProfile(effectiveProfile(packageName), session = true)
             }
         }
     }
@@ -196,7 +205,7 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
             prefs.edit().putInt(scopeKey(packageName), value).apply()
             if (packageName == activePackage) {
                 _activeScope.value = value
-                applyProfile(effectiveProfile(packageName))
+                applyProfile(effectiveProfile(packageName), session = true)
             }
             Log.i(TAG, "Clock scope for $packageName -> " +
                 if (value == ClockScope.GLOBAL) "GLOBAL" else "PER_APP")
@@ -222,7 +231,7 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
             // is live only for a game that follows global, so the re-apply goes
             // through the same resolver the session start used.
             val pkg = activePackage
-            applyProfile(if (pkg == null) profile else effectiveProfile(pkg))
+            applyProfile(if (pkg == null) profile else effectiveProfile(pkg), session = pkg != null)
             Log.i(TAG, "Global perf profile saved (default=${profile.isDefault})")
         }
     }
@@ -231,18 +240,23 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
     fun applyGlobal() {
         scope.launch {
             activePackage = null
-            applyProfile(loadGlobalProfile())
+            applyProfile(loadGlobalProfile(), session = false)
             _activeProfile.value = null
             _activeScope.value = ClockScope.DEFAULT
             Log.i(TAG, "Perf tuning restored to global baseline")
         }
     }
 
-    private fun isThermalDaemonRunning(): Boolean =
-        SystemProperties.get("init.svc.mi_thermal_engine", "") == "running"
+    /**
+     * Writes [profile] in one ledger transaction. [session] marks a game's clocks, which a dead
+     * session gets undone; the baseline is what they return to.
+     */
+    private fun applyProfile(profile: PerfProfile, session: Boolean) = ledger.edit {
+        writeProfile(profile, session)
+    }
 
-    private fun applyProfile(profile: PerfProfile) {
-        val daemonOwned = isThermalDaemonRunning()
+    private fun Ledger.Tx.writeProfile(profile: PerfProfile, session: Boolean) {
+        val daemonOwned = DeviceSupport.thermalDaemon
 
         // Publish ceilings to mi_thermal_engine first so it owns min(thermal, user) race-free
         // and persists global ceilings across reboots with zero persistent Pentas process.
@@ -256,7 +270,7 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
             }
             if (daemonOwned) {
                 // Only manage min_freq/governor directly; apply immediate cap-down if above req.
-                applyNode(ThermalNodes.cpuScalingMin(cluster.policyDir), minReq, cluster.hwMinKhz)
+                applyNode(ThermalNodes.cpuScalingMin(cluster.policyDir), minReq, session)
                 if (maxReq != null) {
                     val liveMax = KernelNodeIO.readLong(ThermalNodes.cpuScalingMax(cluster.policyDir))
                     if (liveMax != null && liveMax > maxReq) {
@@ -271,28 +285,25 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
                     maxReq = maxReq,
                     hwMin = cluster.hwMinKhz,
                     hwMax = cluster.hwMaxKhz,
+                    session = session,
                 )
             }
             applyGovernor(
                 node = ThermalNodes.cpuGovernor(cluster.policyDir),
                 requested = tuning.governor,
-                hwDefault = cluster.defaultGovernor,
                 supported = cluster.governors,
+                session = session,
             )
         }
-        SystemProperties.set(PROP_USER_CPU_CAPS, cpuCaps.joinToString(","))
+        SettingsIO.trySetProp(PROP_USER_CPU_CAPS, cpuCaps.joinToString(","))
 
         if (gpuInfo.availableHz.isNotEmpty()) {
             val minHz = snap(profile.gpuMinHz, gpuInfo.availableHz)
             val maxHz = snap(profile.gpuMaxHz, gpuInfo.availableHz)
-            SystemProperties.set(PROP_USER_GPU_CAP, (maxHz ?: 0L).toString())
+            SettingsIO.trySetProp(PROP_USER_GPU_CAP, (maxHz ?: 0L).toString())
             if (daemonOwned) {
-                applyNode(ThermalNodes.GPU_DEVFREQ_MIN, minHz, gpuInfo.hwMinHz)
-                applyNode(
-                    ThermalNodes.GPU_MIN_CLOCK_MHZ,
-                    minHz?.div(1_000_000),
-                    gpuInfo.hwMinHz / 1_000_000,
-                )
+                applyNode(ThermalNodes.GPU_DEVFREQ_MIN, minHz, session)
+                applyNode(ThermalNodes.GPU_MIN_CLOCK_MHZ, minHz?.div(1_000_000), session)
                 if (maxHz != null) {
                     val liveMax = KernelNodeIO.readLong(ThermalNodes.GPU_DEVFREQ_MAX)
                     if (liveMax != null && liveMax > maxHz) {
@@ -307,6 +318,7 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
                     maxReq = maxHz,
                     hwMin = gpuInfo.hwMinHz,
                     hwMax = gpuInfo.hwMaxHz,
+                    session = session,
                 )
                 // kgsl MHz mirrors keep the vendor pwrlevel logic consistent
                 applyRange(
@@ -316,32 +328,33 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
                     maxReq = maxHz?.div(1_000_000),
                     hwMin = gpuInfo.hwMinHz / 1_000_000,
                     hwMax = gpuInfo.hwMaxHz / 1_000_000,
+                    session = session,
                 )
             }
             applyGovernor(
                 node = ThermalNodes.GPU_GOVERNOR,
                 requested = profile.gpuGovernor,
-                hwDefault = gpuInfo.defaultGovernor,
                 supported = gpuInfo.governors,
+                session = session,
             )
         } else {
-            SystemProperties.set(PROP_USER_GPU_CAP, "0")
+            SettingsIO.trySetProp(PROP_USER_GPU_CAP, "0")
         }
     }
 
-    // ── Node ownership (see the class kdoc for why this matters) ────────────
-
-    /** Node → last value written. Lets [release] tell whether the node is still ours. */
-    private val heldNodes = HashMap<String, String>()
+    // ── Node ownership ──────────────────────────────────────────────────────
+    // The ledger remembers each node's boot value and Pentas's last write, across processes and
+    // restarts: a release gives back the boot value, and only while the node still holds ours.
 
     /** Writes a floor/ceiling pair in the order cpufreq accepts relative to the live range. */
-    private fun applyRange(
+    private fun Ledger.Tx.applyRange(
         minNode: String,
         maxNode: String,
         minReq: Long?,
         maxReq: Long?,
         hwMin: Long,
         hwMax: Long,
+        session: Boolean,
     ) {
         // A ceiling below the floor is not expressible; the ceiling wins because
         // it is the thermally meaningful half.
@@ -349,43 +362,32 @@ class PerfTuner @Inject constructor(@ApplicationContext context: Context) {
         val max = maxReq?.coerceAtLeast(minReq ?: hwMin)
         val liveMax = KernelNodeIO.readLong(maxNode) ?: hwMax
         if (min != null && min > liveMax) {
-            applyNode(maxNode, max, hwMax)
-            applyNode(minNode, min, hwMin)
+            applyNode(maxNode, max, session)
+            applyNode(minNode, min, session)
         } else {
-            applyNode(minNode, min, hwMin)
-            applyNode(maxNode, max, hwMax)
+            applyNode(minNode, min, session)
+            applyNode(maxNode, max, session)
         }
     }
 
-    /** Reconciles one node; a null request releases it rather than writing [hwDefault]. */
-    private fun applyNode(node: String, requested: Long?, hwDefault: Long) =
-        if (requested == null) release(node, hwDefault.toString())
-        else hold(node, requested.toString())
+    /** Reconciles one node; a null request releases it rather than writing a default. */
+    private fun Ledger.Tx.applyNode(node: String, requested: Long?, session: Boolean) {
+        if (requested == null) release(Ledger.Target.Node(node))
+        else hold(Ledger.Target.Node(node), requested.toString(), session)
+    }
 
     /** Same ownership contract as [applyNode], for string-valued nodes. */
-    private fun applyGovernor(
+    private fun Ledger.Tx.applyGovernor(
         node: String,
         requested: String?,
-        hwDefault: String,
         supported: List<String>,
-    ) = when {
-        requested == null -> release(node, hwDefault)
-        requested in supported -> hold(node, requested)
-        else -> Unit // kernel doesn't offer it; nothing to say about this node
-    }
-
-    /** Claim [node] and drive it to [value]. */
-    private fun hold(node: String, value: String) {
-        heldNodes[node] = value
-        // Readback instead of a blind write: skips the syscall in the steady
-        // state, and still re-asserts after another writer moved the node.
-        if (KernelNodeIO.read(node) != value) KernelNodeIO.write(node, value)
-    }
-
-    /** Restores [hwDefault] only if the node still holds our last write. */
-    private fun release(node: String, hwDefault: String) {
-        val held = heldNodes.remove(node) ?: return
-        if (KernelNodeIO.read(node) == held) KernelNodeIO.write(node, hwDefault)
+        session: Boolean,
+    ) {
+        when {
+            requested == null -> release(Ledger.Target.Node(node))
+            requested in supported -> hold(Ledger.Target.Node(node), requested, session)
+            else -> Unit // kernel doesn't offer it; nothing to say about this node
+        }
     }
 
     /** Snap a requested frequency to the nearest kernel-supported step. */

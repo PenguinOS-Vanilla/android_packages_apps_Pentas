@@ -7,8 +7,6 @@ package org.yasvara.pentas.data
 import android.app.GameManager
 import android.app.GameModeConfiguration
 import android.content.Context
-import android.os.Parcel
-import android.os.ServiceManager
 import android.os.UserHandle
 import android.provider.Settings
 import android.util.Log
@@ -19,6 +17,7 @@ import org.yasvara.pentas.display.DisplayColorManager
 import org.yasvara.pentas.luwes.Luwes
 import org.yasvara.pentas.session.ActiveSessionStore
 import org.yasvara.pentas.thermal.ThermalProfiles
+import org.yasvara.pentas.device.Ledger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -34,8 +33,9 @@ class PerAppSettingStore @Inject constructor(
     private val session: ActiveSessionStore,
     private val touch: TouchSettingsStore,
     private val luwes: Luwes,
+    private val ledger: Ledger,
 ) {
-    private val display by lazy { DisplayColorManager.get(context) }
+    private val display by lazy { DisplayColorManager.get(context, ledger) }
     @Volatile private var appliedGameContrast = false
     @Volatile private var appliedSdr2Hdr = false
     private fun live(pkg: String) = session.currentPackage == pkg
@@ -174,7 +174,7 @@ class PerAppSettingStore @Inject constructor(
         if (isGame && gpuComposition(pkg)) forceClientComposition(true)
     }
 
-    fun clearSession(pkg: String?) {
+    fun clearSession(@Suppress("UNUSED_PARAMETER") pkg: String?) {
         display.restore()
         if (appliedGameContrast || (pkg != null && dfGameContrast(pkg))) {
             putSystemInt(SYS_DF_GAME_CONTRAST, 0)
@@ -184,21 +184,15 @@ class PerAppSettingStore @Inject constructor(
             putSystemInt(SYS_DF_SDR2HDR, 0)
             appliedSdr2Hdr = false
         }
-        if (pkg != null && gpuComposition(pkg)) forceClientComposition(false)
+        forceClientComposition(false)
     }
 
-    /** SurfaceFlinger debug transaction 1008: disable hardware overlays. */
+    /**
+     * SurfaceFlinger's "disable HW overlays" switch, journaled. Already on from Developer options
+     * means it is left alone, and turning it off only gives back what a session turned on.
+     */
     private fun forceClientComposition(on: Boolean) = runCatching {
-        val sf = ServiceManager.getService("SurfaceFlinger") ?: return@runCatching
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        try {
-            data.writeInterfaceToken("android.ui.ISurfaceComposer")
-            data.writeInt(if (on) 1 else 0)
-            sf.transact(1008, data, reply, 0)
-        } finally {
-            data.recycle(); reply.recycle()
-        }
+        ledger.edit { if (on) hold(Ledger.Target.HwOverlays, "1", session = true) else release(Ledger.Target.HwOverlays) }
     }
 
     fun removeAllForPackage(pkg: String) {

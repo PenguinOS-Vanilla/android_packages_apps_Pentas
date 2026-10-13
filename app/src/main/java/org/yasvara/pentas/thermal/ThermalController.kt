@@ -12,7 +12,6 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.SystemProperties
 import android.os.UserHandle
 import android.provider.Settings
 import android.util.Log
@@ -27,7 +26,9 @@ import org.yasvara.pentas.charging.ChargingProfileRepository
 import org.yasvara.pentas.session.ForegroundAppTracker
 import org.yasvara.pentas.charging.ChargingProfiles
 import org.yasvara.pentas.thermal.custom.CustomProfileRepository
+import org.yasvara.pentas.data.SettingsIO
 import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.Ledger
 
 /**
  * Thermal policy for mi_thermal_engine: picks the profile (global, per game, battery saver),
@@ -39,6 +40,7 @@ class ThermalController @Inject constructor(
     private val chargingRepo: ChargingProfileRepository,
     private val customRepo: CustomProfileRepository,
     private val foregroundTracker: ForegroundAppTracker,
+    private val ledger: Ledger,
 ) {
     private val thread = HandlerThread("PentasThermal").apply { start() }
     private val handler = Handler(thread.looper)
@@ -56,7 +58,11 @@ class ThermalController @Inject constructor(
     private var foregroundPackage = ""
     private var activeProfileIndex = -1
     private var appliedSconfig = -1
-    private var originalSconfig = -1
+
+    /** Pentas holds a thermal scene the ledger can give back, maybe from before a restart. */
+    private var sconfigHeld = false
+    private val sconfigNode = Ledger.Target.Node(ThermalNodes.SCONFIG)
+    private val powersaveNode = Ledger.Target.Node(ThermalNodes.POWERSAVE_MODE)
     private var gameBoostActive = false
 
     /** Bumped when custom-profile JSON changes, so an edited running profile re-applies. */
@@ -77,13 +83,24 @@ class ThermalController @Inject constructor(
     fun start() {
         if (started) return
         started = true
-        handler.post { init() }
+        handler.post { guarded("init") { init() } }
+    }
+
+    /** Nothing on the control thread may take the persistent process down with it. */
+    private inline fun guarded(what: String, block: () -> Unit) {
+        runCatching(block).onFailure { Log.e(TAG, "$what failed", it) }
+    }
+
+    private fun setProp(key: String, value: String) {
+        if (!SettingsIO.trySetProp(key, value)) Log.w(TAG, "setprop $key refused")
     }
 
     private fun init() {
         Log.i(TAG, "ThermalController starting (mithermald control plane)")
 
-        originalSconfig = KernelNodeIO.readInt(ThermalNodes.SCONFIG) ?: 0
+        // The scene to give back is the boot value in the ledger, not whatever a previous life
+        // of this process left on the node.
+        sconfigHeld = ledger.edit { holds(sconfigNode) }
 
         // Clear stale powersave_mode if Battery Saver is off after a crash/reboot
         val lowPower = Settings.Global.getInt(resolver, Settings.Global.LOW_POWER_MODE, 0) == 1
@@ -100,16 +117,16 @@ class ThermalController @Inject constructor(
         registerChargerReceiver()
 
         // Prime the Rust daemon
-        SystemProperties.set(ThermalProfiles.PROP_TEMP_LIMIT, tempLimit.toString())
-        SystemProperties.set(
+        setProp(ThermalProfiles.PROP_TEMP_LIMIT, tempLimit.toString())
+        setProp(
             ThermalProfiles.PROP_MAX_FCC,
             ChargingProfiles.wattToUa(chargeMaxWatt.toFloat()).toString()
         )
-        SystemProperties.set(
+        setProp(
             ThermalProfiles.PROP_MIN_FCC,
             ChargingProfiles.wattToUa(chargeMinWatt.toFloat()).toString()
         )
-        SystemProperties.set(ThermalProfiles.PROP_TEMP_OFFSET, tempOffset.toString())
+        setProp(ThermalProfiles.PROP_TEMP_OFFSET, tempOffset.toString())
 
         applyAll()
     }
@@ -171,7 +188,7 @@ class ThermalController @Inject constructor(
         // Shared with PentasService: one debounced TaskStackListener for the
         // whole process instead of a second observer doing its own binder
         // round-trip to AMS on every foreground change.
-        foregroundTracker.addListener { pkg -> handler.post { onForegroundChanged(pkg) } }
+        foregroundTracker.addListener { pkg -> handler.post { guarded("foreground change") { onForegroundChanged(pkg) } } }
         Log.i(TAG, "Foreground tracking registered for per-app profiles")
     }
 
@@ -251,14 +268,17 @@ class ThermalController @Inject constructor(
         val sconfig = ThermalProfiles.PROFILE_SCONFIG[profileIndex]
 
         if (sconfig == -1) { // Auto → restore original
-            if (appliedSconfig != -1 && originalSconfig >= 0) {
-                KernelNodeIO.write(ThermalNodes.SCONFIG, originalSconfig)
-                KernelNodeIO.write(ThermalNodes.POWERSAVE_MODE, "0")
+            if (appliedSconfig != -1 || sconfigHeld) {
+                ledger.edit {
+                    release(sconfigNode)
+                    release(powersaveNode)
+                }
+                sconfigHeld = false
                 appliedSconfig = -1
                 activeProfileIndex = -1
                 applyGameBoost(false)
-                SystemProperties.set(ThermalProfiles.PROP_SS_PROFILE, "default")
-                Log.i(TAG, "Auto → restored sconfig=$originalSconfig ss=default")
+                setProp(ThermalProfiles.PROP_SS_PROFILE, "default")
+                Log.i(TAG, "Auto → restored the boot sconfig, ss=default")
             }
             return
         }
@@ -267,13 +287,15 @@ class ThermalController @Inject constructor(
         val powersave = sconfig == -2
 
         if (targetSconfig != appliedSconfig || activeProfileIndex != profileIndex) {
-            KernelNodeIO.write(ThermalNodes.SCONFIG, targetSconfig)
-            KernelNodeIO.write(ThermalNodes.POWERSAVE_MODE, powersave)
+            if (!holdScene(targetSconfig, powersave)) {
+                Log.w(TAG, "sconfig=$targetSconfig not written; keeping sconfig=$appliedSconfig")
+                return
+            }
             appliedSconfig = targetSconfig
             activeProfileIndex = profileIndex
 
             val ssName = ThermalProfiles.PROFILE_SS_NAMES[profileIndex]
-            SystemProperties.set(ThermalProfiles.PROP_SS_PROFILE, ssName)
+            setProp(ThermalProfiles.PROP_SS_PROFILE, ssName)
 
             val boost = ThermalProfiles.isGamingSconfig(sconfig)
             applyGameBoost(boost)
@@ -287,6 +309,16 @@ class ThermalController @Inject constructor(
         }
     }
 
+    /** Writes a thermal scene through the ledger, so a restart can still give back the boot one. */
+    private fun holdScene(sconfig: Int, powersave: Boolean): Boolean = ledger.edit {
+        hold(sconfigNode, sconfig.toString()).also {
+            if (it) {
+                sconfigHeld = true
+                hold(powersaveNode, if (powersave) "1" else "0")
+            }
+        }
+    }
+
     /** Applies a custom profile; the payload format lives in [CustomProfileRepository]. */
     private fun applyCustomProfileByIndex(arrayIndex: Int): Boolean {
         val profile = customRepo.loadAll().getOrNull(arrayIndex) ?: return false
@@ -294,15 +326,17 @@ class ThermalController @Inject constructor(
 
         // Custom profiles use the Performance vendor-thermal scene (sconfig=6).
         val customSconfig = ThermalProfiles.PROFILE_SCONFIG[ThermalProfiles.PROFILE_PERFORMANCE]
-        KernelNodeIO.write(ThermalNodes.SCONFIG, customSconfig)
-        KernelNodeIO.write(ThermalNodes.POWERSAVE_MODE, "0")
+        if (!holdScene(customSconfig, powersave = false)) {
+            Log.w(TAG, "sconfig=$customSconfig not written for custom profile '${profile.name}'")
+            return false
+        }
 
         // The daemon only loads the cluster curves we just published once this
         // property reads "custom" (ss.rs maybe_switch_profile). Without it the
         // chunks land but the SS algo keeps running whichever built-in profile
         // was selected last, and the seq-bump reload path — which is gated on
         // the active name already being "custom" — never fires either.
-        SystemProperties.set(ThermalProfiles.PROP_SS_PROFILE, ThermalProfiles.SS_NAME_CUSTOM)
+        setProp(ThermalProfiles.PROP_SS_PROFILE, ThermalProfiles.SS_NAME_CUSTOM)
 
         appliedSconfig = customSconfig
         activeProfileIndex = ThermalProfiles.CUSTOM_PROFILE_BASE + arrayIndex
@@ -328,19 +362,19 @@ class ThermalController @Inject constructor(
     }
 
     private fun applyTempLimit() {
-        SystemProperties.set(ThermalProfiles.PROP_TEMP_LIMIT, tempLimit.toString())
+        setProp(ThermalProfiles.PROP_TEMP_LIMIT, tempLimit.toString())
     }
 
     private fun applyTempOffset() {
-        SystemProperties.set(ThermalProfiles.PROP_TEMP_OFFSET, tempOffset.toString())
+        setProp(ThermalProfiles.PROP_TEMP_OFFSET, tempOffset.toString())
     }
 
     /** Publishes the charge-current band as properties; the daemon owns the sysfs nodes. */
     private fun applyChargeSpeed() {
         val maxUa = ChargingProfiles.wattToUa(chargeMaxWatt.toFloat())
         val minUa = ChargingProfiles.wattToUa(chargeMinWatt.toFloat())
-        SystemProperties.set(ThermalProfiles.PROP_MAX_FCC, maxUa.toString())
-        SystemProperties.set(ThermalProfiles.PROP_MIN_FCC, minUa.toString())
+        setProp(ThermalProfiles.PROP_MAX_FCC, maxUa.toString())
+        setProp(ThermalProfiles.PROP_MIN_FCC, minUa.toString())
         Log.d(TAG, "Charge range: $chargeMinWatt-$chargeMaxWatt W ($minUa-$maxUa µA)")
     }
 
@@ -416,7 +450,7 @@ class ThermalController @Inject constructor(
             object : android.content.BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: android.content.Intent) {
                     val on = intent.action == android.content.Intent.ACTION_SCREEN_ON
-                    handler.post { KernelNodeIO.write(ThermalNodes.SCREEN_STATE, on) }
+                    handler.post { guarded("screen state") { KernelNodeIO.write(ThermalNodes.SCREEN_STATE, on) } }
                 }
             },
             filter,
@@ -433,9 +467,11 @@ class ThermalController @Inject constructor(
                 override fun onReceive(ctx: Context, intent: Intent) {
                     // Re-publish the band after PD negotiation settles (only when not on a custom profile)
                     handler.postDelayed({
-                        if (chargingRepo.resolveActiveProfileId(foregroundPackage) == null) {
-                            Log.i(TAG, "Charger connected: re-publishing charge band")
-                            applyChargeSpeed()
+                        guarded("charger connected") {
+                            if (chargingRepo.resolveActiveProfileId(foregroundPackage) == null) {
+                                Log.i(TAG, "Charger connected: re-publishing charge band")
+                                applyChargeSpeed()
+                            }
                         }
                     }, 2000)
                 }
@@ -451,7 +487,7 @@ class ThermalController @Inject constructor(
     private fun registerObservers() {
         val observer = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                onSettingChanged(uri?.toString().orEmpty())
+                guarded("setting change") { onSettingChanged(uri?.toString().orEmpty()) }
             }
         }
         arrayOf(
@@ -472,7 +508,7 @@ class ThermalController @Inject constructor(
         resolver.registerContentObserver(
             Settings.Global.getUriFor(Settings.Global.LOW_POWER_MODE), false,
             object : ContentObserver(handler) {
-                override fun onChange(selfChange: Boolean) = onBatterySaverChanged()
+                override fun onChange(selfChange: Boolean) = guarded("battery saver change") { onBatterySaverChanged() }
             },
             UserHandle.USER_ALL
         )

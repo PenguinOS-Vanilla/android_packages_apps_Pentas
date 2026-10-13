@@ -6,4 +6,6 @@ persist.sys.mithermal.	u:object_r:mithermal_prop:s0
 
 # Pentas session properties read by init (persist.sys.pentas.sched_lib_extra)
 persist.sys.pentas.	u:object_r:pentas_prop:s0
+# Boot token for the session ledger; not persistent, so a reboot clears it
+sys.pentas.	u:object_r:pentas_prop:s0
 
