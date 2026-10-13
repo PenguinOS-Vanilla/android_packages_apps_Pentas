@@ -4,11 +4,10 @@
  */
 package org.yasvara.pentas.overlay.dock
 
-import android.app.yasvara.Layang
-import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.graphics.Rect
-import android.os.Bundle
-import android.os.Process
+import android.os.UserHandle
 import android.util.Log
 import android.view.View
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -28,20 +27,33 @@ fun screenBoundsOf(view: View, coords: LayoutCoordinates): Rect? {
     return if (r > l && bot > t) Rect(l, t, r, bot) else null
 }
 
+private const val FREEFORM_PACKAGE = "com.libremobileos.freeform"
+private const val ACTION_START_FREEFORM = "com.libremobileos.freeform.START_FREEFORM"
+
+/** Whether LMOFreeform, which opens apps in floating windows on PenguinOS, is installed. */
+fun freeformAvailable(context: Context): Boolean =
+    runCatching { context.packageManager.getApplicationInfo(FREEFORM_PACKAGE, 0).enabled }.getOrDefault(false)
+
 /**
- * Opens [pkg] as a Layang floating window; Layang owns size and position. When [sourceBounds]
- * is provided, the open transition morphs directly out of that icon rect on screen.
+ * Opens [pkg] as an LMOFreeform floating window; LMOFreeform owns size and position.
+ * [sourceBounds] is accepted for parity with Yasvara's Layang launcher, which morphs the window
+ * out of the tapped icon; LMOFreeform has no such transition, so it is unused here.
  */
-fun openInWindow(pkg: String, sourceBounds: Rect? = null) {
-    val srcCopy = if (sourceBounds != null && !sourceBounds.isEmpty) Rect(sourceBounds) else null
-    Thread {
-        val opts = Bundle()
-        if (srcCopy != null) {
-            opts.putParcelable(Layang.OPT_SOURCE_BOUNDS, srcCopy)
-        }
-        val result = runCatching {
-            Layang.service()?.openApp(ComponentName(pkg, ""), Process.myUserHandle().identifier, opts)
-        }.getOrNull() ?: Layang.RESULT_FAILED
-        if (result != Layang.RESULT_OK) Log.w("Pentas", "Layang refused $pkg: $result")
-    }.start()
+@Suppress("UNUSED_PARAMETER")
+fun openInWindow(context: Context, pkg: String, sourceBounds: Rect? = null) {
+    val activity = runCatching {
+        context.packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+    }.getOrNull()
+    if (activity == null) {
+        Log.w("Pentas", "No launcher activity for $pkg")
+        return
+    }
+    runCatching {
+        context.sendBroadcast(
+            Intent(ACTION_START_FREEFORM).setPackage(FREEFORM_PACKAGE)
+                .putExtra("packageName", pkg)
+                .putExtra("activityName", activity)
+                .putExtra("userId", UserHandle.myUserId()),
+        )
+    }.onFailure { Log.w("Pentas", "Freeform launch of $pkg failed", it) }
 }

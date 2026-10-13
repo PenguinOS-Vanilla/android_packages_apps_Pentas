@@ -284,7 +284,7 @@ fun FloatingAppDockColumn(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        openInWindow(app.packageName, iconBounds)
+                        openInWindow(view.context, app.packageName, iconBounds)
                         close()
                     },
                 ) {

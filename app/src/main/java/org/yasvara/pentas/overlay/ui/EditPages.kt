@@ -587,7 +587,7 @@ fun AppsPage() {
                 Row(
                     Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp)).clickable {
                         haptics.play(HapticToken.SuccessCelebration)
-                        if (pin) o.shortcuts.pin(o.session.mode, app.packageName) else openInWindow(app.packageName, iconBounds)
+                        if (pin) o.shortcuts.pin(o.session.mode, app.packageName) else openInWindow(view.context, app.packageName, iconBounds)
                         o.state.home()
                     }.padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),

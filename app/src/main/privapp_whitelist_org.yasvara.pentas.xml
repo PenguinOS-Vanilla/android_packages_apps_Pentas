@@ -26,7 +26,6 @@
         <permission name="android.permission.BLUETOOTH_PRIVILEGED" />
         <permission name="android.permission.CONTROL_DISPLAY_COLOR_TRANSFORMS" />
         <permission name="android.permission.PACKAGE_USAGE_STATS" />
-        <permission name="yasvara.permission.MANAGE_LAYANG" />
         <permission name="yasvara.permission.MANAGE_SWARA" />
     </privapp-permissions>
 </permissions>

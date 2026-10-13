@@ -215,7 +215,7 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
                         )
                         .clickable {
                             haptics.play(HapticToken.TapLight)
-                            openInWindow(app.packageName, iconBounds)
+                            openInWindow(view.context, app.packageName, iconBounds)
                             close()
                         },
                     contentAlignment = Alignment.Center,
