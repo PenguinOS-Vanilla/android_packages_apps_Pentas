@@ -49,6 +49,7 @@ class AppSettings(context: Context) {
     /** Session-scoped Game DND mode (0=Off, 1=No Banner, 2=Vibrate, 3=Silent). */
     var gameDndMode by observable.stringInt(KEY_GAME_DND_MODE, GameDndMode.OFF.value)
     var lockBottomGesture by observable.boolean(KEY_LOCK_BOTTOM_GESTURE, false)
+    val lockBottomGestureState get() = observable.booleanState(KEY_LOCK_BOTTOM_GESTURE, false)
     var callsMode by observable.stringInt(KEY_CALLS_MODE, 0)
     /** AudioManager ringer mode for the session; 3 keeps the current one. */
     var ringerMode by observable.stringInt(KEY_RINGER_MODE, 3)
