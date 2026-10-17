@@ -276,6 +276,8 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
                 )
                 SegmentRow(obs, "pentas_calls_mode", "0", "Incoming calls",
                     listOf("0" to "Ring", "1" to "Answer", "2" to "Decline"))
+                SwitchRow(obs, AppSettings.KEY_CALL_OVERLAY, true, "Call buttons",
+                    "In Ring mode, show answer and decline beside the handle")
                 SegmentRow(obs, "pentas_ringer_mode", "3", "Ringer",
                     listOf("0" to "Silent", "1" to "Vibrate", "2" to "Sound", "3" to "Keep"))
                 SwitchRow(obs, AppSettings.KEY_LOCK_BOTTOM_GESTURE, false, "Lock home swipe",

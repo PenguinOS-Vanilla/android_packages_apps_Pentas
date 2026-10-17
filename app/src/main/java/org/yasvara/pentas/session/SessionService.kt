@@ -62,6 +62,7 @@ class SessionService : Hilt_SessionService() {
     @Inject lateinit var tweaks: SessionTweaks
     @Inject lateinit var optimizer: GameOptimizationManager
     @Inject lateinit var calls: CallPolicy
+    @Inject lateinit var callOverlay: CallOverlay
     @Inject lateinit var perApp: PerAppSettingStore
     @Inject lateinit var perf: PerfTuner
     @Inject lateinit var touch: GameTouchModeManager
@@ -166,10 +167,12 @@ class SessionService : Hilt_SessionService() {
         step("network") { network.start() }
         step("widgets") { widgets.start() }
         step("calls") { calls.start() }
+        step("call overlay") { callOverlay.start() }
     }
 
     private fun stopGame(pkg: String?) {
         step("stats") { recordStats(false) }
+        step("call overlay") { callOverlay.stop() }
         step("calls") { calls.stop() }
         step("widgets") { widgets.stop() }
         step("network") { network.stop() }
