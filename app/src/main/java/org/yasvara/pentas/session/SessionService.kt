@@ -60,6 +60,7 @@ class SessionService : Hilt_SessionService() {
     @Inject lateinit var tiles: TileRegistry
     @Inject lateinit var widgets: WidgetOverlay
     @Inject lateinit var tweaks: SessionTweaks
+    @Inject lateinit var optimizer: GameOptimizationManager
     @Inject lateinit var calls: CallPolicy
     @Inject lateinit var perApp: PerAppSettingStore
     @Inject lateinit var perf: PerfTuner
@@ -149,6 +150,7 @@ class SessionService : Hilt_SessionService() {
     private fun startGame(pkg: String) {
         step("luwes") { luwes.onSessionStart(pkg) }
         step("boost") { setBoost(true) }
+        step("optimize") { optimizer.optimizeGameLaunch(pkg) }
         step("tweaks") { tweaks.apply() }
         background("game backends") {
             // The game may be gone again by the time this runs.
