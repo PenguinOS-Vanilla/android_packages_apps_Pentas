@@ -27,7 +27,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * System settings a game session borrows (auto brightness, ringer, session-scoped Game DND)
+ * System settings a game session borrows (auto brightness, ringer, three-finger screenshot,
+ * session-scoped Game DND)
  * and gives back when the game closes.
  *
  * Game DND is strictly isolated from global System DND:
@@ -67,6 +68,10 @@ class SessionTweaks @Inject constructor(
             if (settings.ringerMode != RINGER_KEEP) {
                 putInt(K_RINGER, audio.ringerModeInternal)
                 audio.ringerModeInternal = settings.ringerMode
+            }
+            if (settings.noThreeScreenshot) {
+                putInt(K_THREE_SCREENSHOT, system.threeScreenshot)
+                system.threeScreenshot = 0
             }
         }
         applyGameDndLocked(GameDndMode.fromValue(settings.gameDndMode))
@@ -147,6 +152,7 @@ class SessionTweaks @Inject constructor(
                 audio.ringerModeInternal = saved.getInt(K_RINGER, AudioManager.RINGER_MODE_NORMAL)
             }
         }
+        if (saved.contains(K_THREE_SCREENSHOT)) system.threeScreenshot = saved.getInt(K_THREE_SCREENSHOT, 0)
         if (saved.contains(K_HEADS_UP)) {
             runCatching {
                 Settings.Global.putInt(
@@ -256,5 +262,6 @@ class SessionTweaks @Inject constructor(
         const val K_HEADS_UP = "heads_up"
         const val K_ZEN_RULE_ID = "zen_rule_id"
         const val K_DND = "dnd"
+        const val K_THREE_SCREENSHOT = "three_screenshot"
     }
 }

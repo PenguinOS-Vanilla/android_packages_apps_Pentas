@@ -29,4 +29,13 @@ class SystemSettings @Inject constructor(@ApplicationContext context: Context) {
                 UserHandle.USER_CURRENT,
             )
         }
+
+    /** Three-finger screenshot gesture, 0 when off. */
+    var threeScreenshot: Int
+        get() = Settings.System.getIntForUser(resolver, KEY_THREE_SCREENSHOT, 0, UserHandle.USER_CURRENT)
+        set(value) { Settings.System.putIntForUser(resolver, KEY_THREE_SCREENSHOT, value, UserHandle.USER_CURRENT) }
+
+    private companion object {
+        const val KEY_THREE_SCREENSHOT = "three_finger_gesture"
+    }
 }
