@@ -26,6 +26,7 @@ class AppSettings(context: Context) {
     var autoDnd by observable.boolean(KEY_AUTO_DND, false)
     var lockBottomGesture by observable.boolean(KEY_LOCK_BOTTOM_GESTURE, false)
     val lockBottomGestureState get() = observable.booleanState(KEY_LOCK_BOTTOM_GESTURE, false)
+    var noThreeScreenshot by observable.boolean(KEY_NO_THREE_SCREENSHOT, true)
     var callsMode by observable.stringInt(KEY_CALLS_MODE, 0)
     /** AudioManager ringer mode for the session; 3 keeps the current one. */
     var ringerMode by observable.stringInt(KEY_RINGER_MODE, 3)
@@ -138,6 +139,7 @@ class AppSettings(context: Context) {
         const val KEY_CALLS_MODE = "pentas_calls_mode"
         const val KEY_RINGER_MODE = "pentas_ringer_mode"
         const val KEY_LOCK_BOTTOM_GESTURE = "pentas_lock_bottom_gesture"
+        const val KEY_NO_THREE_SCREENSHOT = "pentas_no_three_screenshot"
         const val KEY_AUTO_DND = "pentas_auto_dnd"
         const val KEY_BANNER_SOURCE = "pentas_banner_source"
         const val KEY_BANNER_AUTO_FETCH = "pentas_banner_auto_fetch"
