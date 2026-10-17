@@ -82,6 +82,12 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
                 Settings.System.putStringForUser(c.contentResolver, key, value, UserHandle.USER_CURRENT)
         }
 
+        class GlobalSetting(val key: String, override val fallback: String?) :
+            Target("global:$key", outlivesBoot = true) {
+            override fun read(c: Context): String? = Settings.Global.getString(c.contentResolver, key)
+            override fun write(c: Context, value: String) = Settings.Global.putString(c.contentResolver, key, value)
+        }
+
         object Ringer : Target("ringer", outlivesBoot = true) {
             override fun read(c: Context) =
                 c.getSystemService(AudioManager::class.java)?.ringerModeInternal?.toString()

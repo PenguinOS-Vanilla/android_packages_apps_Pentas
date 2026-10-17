@@ -24,6 +24,7 @@ class AppSettings(context: Context) {
     val stayAwakeState get() = observable.booleanState(KEY_STAY_AWAKE, false)
     var noAutoBrightness by observable.boolean(KEY_AUTO_BRIGHTNESS_DISABLE, true)
     var autoDnd by observable.boolean(KEY_AUTO_DND, false)
+    var danmaku by observable.boolean(KEY_DANMAKU, true)
     var lockBottomGesture by observable.boolean(KEY_LOCK_BOTTOM_GESTURE, false)
     val lockBottomGestureState get() = observable.booleanState(KEY_LOCK_BOTTOM_GESTURE, false)
     var noThreeScreenshot by observable.boolean(KEY_NO_THREE_SCREENSHOT, true)
@@ -144,6 +145,7 @@ class AppSettings(context: Context) {
         const val KEY_LOCK_BOTTOM_GESTURE = "pentas_lock_bottom_gesture"
         const val KEY_NO_THREE_SCREENSHOT = "pentas_no_three_screenshot"
         const val KEY_AUTO_DND = "pentas_auto_dnd"
+        const val KEY_DANMAKU = "pentas_danmaku"
         const val KEY_CALL_OVERLAY = "pentas_call_overlay"
         const val KEY_MEMORY_MANAGEMENT = "pentas_memory_management"
         const val KEY_CACHE_MANAGEMENT = "pentas_cache_management"

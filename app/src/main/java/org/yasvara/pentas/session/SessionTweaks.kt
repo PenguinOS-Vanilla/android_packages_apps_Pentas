@@ -17,7 +17,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * System settings a game session borrows (auto brightness, ringer, DND, three-finger
+ * System settings a game session borrows (auto brightness, ringer, DND, heads-up, three-finger
  * screenshot) and gives back. The originals live in the [Ledger], so a ":ui" death mid-game
  * still restores them from the next process, and one the user changed mid-game is left alone.
  */
@@ -43,6 +43,11 @@ class SessionTweaks @Inject constructor(
             if (settings.ringerMode != RINGER_KEEP) {
                 hold(Ledger.Target.Ringer, settings.ringerMode.toString(), session = true)
             }
+            // Without heads-up a ringing call would take the whole screen, so the banner mode only
+            // replaces it when the call overlay or an auto call action covers incoming calls.
+            if (settings.danmaku && (settings.callOverlay || settings.callsMode != CallPolicy.MODE_NONE)) {
+                hold(HEADS_UP, "0", session = true)
+            }
             if (settings.noThreeScreenshot) hold(THREE_SCREENSHOT, "0", session = true)
             if (settings.autoDnd && dndOff) {
                 hold(Ledger.Target.Dnd, NotificationManager.INTERRUPTION_FILTER_PRIORITY.toString(), session = true)
@@ -59,6 +64,12 @@ class SessionTweaks @Inject constructor(
         if (!legacy.getBoolean(K_ACTIVE, false)) return
         if (legacy.contains(K_AUTO_BRIGHTNESS)) system.autoBrightness = legacy.getBoolean(K_AUTO_BRIGHTNESS, true)
         if (legacy.contains(K_RINGER)) audio.ringerModeInternal = legacy.getInt(K_RINGER, AudioManager.RINGER_MODE_NORMAL)
+        if (legacy.contains(K_HEADS_UP)) {
+            Settings.Global.putInt(
+                context.contentResolver, Settings.Global.HEADS_UP_NOTIFICATIONS_ENABLED,
+                if (legacy.getBoolean(K_HEADS_UP, true)) 1 else 0,
+            )
+        }
         if (legacy.contains(K_THREE_SCREENSHOT)) system.threeScreenshot = legacy.getInt(K_THREE_SCREENSHOT, 0)
         if (legacy.contains(K_DND)) notifications.setInterruptionFilter(legacy.getInt(K_DND, NotificationManager.INTERRUPTION_FILTER_ALL))
         legacy.edit(commit = true) { clear() }
@@ -68,12 +79,14 @@ class SessionTweaks @Inject constructor(
         const val RINGER_KEEP = 3
         val AUTO_BRIGHTNESS = Ledger.Target.SystemSetting(Settings.System.SCREEN_BRIGHTNESS_MODE, null)
         val THREE_SCREENSHOT = Ledger.Target.SystemSetting(SystemSettings.KEY_THREE_SCREENSHOT, "0")
-        val TWEAKS = listOf(AUTO_BRIGHTNESS, Ledger.Target.Ringer, THREE_SCREENSHOT, Ledger.Target.Dnd)
+        val HEADS_UP = Ledger.Target.GlobalSetting(Settings.Global.HEADS_UP_NOTIFICATIONS_ENABLED, "1")
+        val TWEAKS = listOf(AUTO_BRIGHTNESS, Ledger.Target.Ringer, HEADS_UP, THREE_SCREENSHOT, Ledger.Target.Dnd)
 
         const val K_ACTIVE = "active"
         const val K_AUTO_BRIGHTNESS = "auto_brightness"
         const val K_RINGER = "ringer"
         const val K_DND = "dnd"
         const val K_THREE_SCREENSHOT = "three_screenshot"
+        const val K_HEADS_UP = "heads_up"
     }
 }
