@@ -29,6 +29,7 @@
         <permission name="android.permission.PACKAGE_USAGE_STATS" />
         <permission name="android.permission.CAPTURE_AUDIO_OUTPUT" />
         <permission name="android.permission.DELETE_CACHE_FILES" />
+        <permission name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" />
         <permission name="yasvara.permission.MANAGE_SWARA" />
     </privapp-permissions>
 </permissions>

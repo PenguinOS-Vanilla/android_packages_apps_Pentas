@@ -42,6 +42,7 @@ import org.yasvara.pentas.telemetry.FpsInteractor
 import org.yasvara.pentas.telemetry.network.NetworkTelemetry
 import org.yasvara.pentas.telemetry.network.WifiLowLatencyLock
 import org.yasvara.pentas.thermal.PerfTuner
+import org.yasvara.pentas.session.danmaku.DanmakuOverlay
 import org.yasvara.pentas.touch.GameTouchModeManager
 import java.util.concurrent.Executors
 import javax.inject.Inject
@@ -61,6 +62,7 @@ class SessionService : Hilt_SessionService() {
     @Inject lateinit var widgets: WidgetOverlay
     @Inject lateinit var tweaks: SessionTweaks
     @Inject lateinit var optimizer: GameOptimizationManager
+    @Inject lateinit var danmaku: DanmakuOverlay
     @Inject lateinit var calls: CallPolicy
     @Inject lateinit var callOverlay: CallOverlay
     @Inject lateinit var perApp: PerAppSettingStore
@@ -129,6 +131,7 @@ class SessionService : Hilt_SessionService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         step("sidebar configuration") { sidebar.onConfigurationChanged() }
+        step("danmaku configuration") { danmaku.onConfigurationChanged() }
         step("touch configuration") { touch.onConfigurationChanged() }
     }
 
@@ -168,10 +171,12 @@ class SessionService : Hilt_SessionService() {
         step("widgets") { widgets.start() }
         step("calls") { calls.start() }
         step("call overlay") { callOverlay.start() }
+        step("danmaku") { danmaku.start(pkg) }
     }
 
     private fun stopGame(pkg: String?) {
         step("stats") { recordStats(false) }
+        step("danmaku") { danmaku.stop() }
         step("call overlay") { callOverlay.stop() }
         step("calls") { calls.stop() }
         step("widgets") { widgets.stop() }
