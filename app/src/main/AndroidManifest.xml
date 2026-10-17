@@ -49,6 +49,8 @@
     <!-- Session features: launch cleanup, in-game call buttons, banner notifications. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.DELETE_CACHE_FILES" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="yasvara.permission.MANAGE_SWARA" />
 
     <!--
