@@ -91,6 +91,7 @@ import org.yasvara.pentas.ui.tuning.TunerPreviewCard
 import org.yasvara.pentas.ui.tuning.TunerPreviewController
 import org.yasvara.pentas.device.DeviceSupport
 import org.yasvara.pentas.device.PlatformSupport
+import android.net.Uri
 
 /** One game's page: widescreen banner identity, launch, tuning, and safe reset to global defaults. */
 class GameActivity : ComponentActivity() {
@@ -259,6 +260,20 @@ private fun Overview(pkg: String, deps: GameDeps, onOpen: (Part) -> Unit, finish
                             style = label(13.sp, 600),
                             color = cs.primary,
                         )
+                    }
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(cs.surfaceContainerHigh)
+                            .clickable(role = Role.Button) {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                            .setData(Uri.fromParts("package", pkg, null)),
+                                    )
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Sym.Info, "App info", tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
                     }
                 }
                 Box(
