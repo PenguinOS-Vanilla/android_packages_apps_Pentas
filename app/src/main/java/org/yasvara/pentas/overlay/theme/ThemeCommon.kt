@@ -226,16 +226,8 @@ fun rememberSessionDuration(startElapsedMs: Long): Pair<String, String> {
 fun clearBackgroundMemory(context: Context, keepPkg: String?): Int {
     val am = context.getSystemService(ActivityManager::class.java) ?: return 0
     val before = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
-    val procs = runCatching { am.runningAppProcesses }.getOrNull().orEmpty()
-    for (p in procs) {
-        if (p.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) {
-            for (pkg in p.pkgList) {
-                if (pkg != context.packageName && pkg != keepPkg) {
-                    runCatching { am.killBackgroundProcesses(pkg) }
-                }
-            }
-        }
-    }
+    // The same killer as the launch cleanup: it also spares the launcher and the keyboard.
+    org.yasvara.pentas.session.BackgroundApps.kill(context, keepPkg, cachedOnly = true)
     val after = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
     return ((after - before).coerceAtLeast(0L) / (1024L * 1024L)).toInt()
 }
