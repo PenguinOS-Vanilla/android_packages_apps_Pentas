@@ -281,6 +281,16 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
             }
         }
 
+        item { SectionLabel("Game launch") }
+        item {
+            Group {
+                SwitchRow(obs, AppSettings.KEY_MEMORY_MANAGEMENT, false, "Free memory",
+                    "Close background apps when a game starts", Position.FIRST)
+                SwitchRow(obs, AppSettings.KEY_CACHE_MANAGEMENT, false, "Clear large caches",
+                    "Wipe the game's cache once it passes 100 MB", Position.LAST)
+            }
+        }
+
         item { SectionLabel("Banners") }
         item {
             Group {
