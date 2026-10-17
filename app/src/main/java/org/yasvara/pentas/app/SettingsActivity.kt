@@ -274,6 +274,8 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
                     subtitle = "Session-only · auto-restores when game closes",
                     position = Position.FIRST,
                 )
+                SwitchRow(obs, AppSettings.KEY_DANMAKU, true, "Banner notifications",
+                    "While Game DND is off, show new notifications as a slim banner instead of a heads-up")
                 SegmentRow(obs, "pentas_calls_mode", "0", "Incoming calls",
                     listOf("0" to "Ring", "1" to "Answer", "2" to "Decline"))
                 SwitchRow(obs, AppSettings.KEY_CALL_OVERLAY, true, "Call buttons",

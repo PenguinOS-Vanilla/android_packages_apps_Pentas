@@ -29,6 +29,8 @@ import javax.inject.Singleton
  * - [GameDndMode.NO_BANNER] turns heads-up off; sound and vibration stay normal.
  * - [GameDndMode.VIBRATE_ONLY] also sets the ringer to vibrate.
  * - [GameDndMode.FULL_SILENT] also turns on Pentas's own mode ([Ledger.Target.GameDnd]).
+ *
+ * With Game DND off, heads-up still goes off when the banner notifications stand in for it.
  */
 @Singleton
 class SessionTweaks @Inject constructor(
@@ -76,7 +78,10 @@ class SessionTweaks @Inject constructor(
             settings.ringerMode != RINGER_KEEP -> settings.ringerMode
             else -> null
         }
-        holdOrRelease(HEADS_UP, "0".takeIf { mode != GameDndMode.OFF })
+        // Without heads-up a ringing call would take the whole screen, so the banners only
+        // replace it when the call overlay or an auto call action covers incoming calls.
+        val banners = settings.danmaku && (settings.callOverlay || settings.callsMode != CallPolicy.MODE_NONE)
+        holdOrRelease(HEADS_UP, "0".takeIf { banners || mode != GameDndMode.OFF })
         holdOrRelease(Ledger.Target.Ringer, ringer?.toString())
         holdOrRelease(Ledger.Target.GameDnd, "1".takeIf { mode == GameDndMode.FULL_SILENT })
     }
@@ -89,6 +94,12 @@ class SessionTweaks @Inject constructor(
         if (!legacy.getBoolean(K_ACTIVE, false)) return
         if (legacy.contains(K_AUTO_BRIGHTNESS)) system.autoBrightness = legacy.getBoolean(K_AUTO_BRIGHTNESS, true)
         if (legacy.contains(K_RINGER)) audio.ringerModeInternal = legacy.getInt(K_RINGER, AudioManager.RINGER_MODE_NORMAL)
+        if (legacy.contains(K_HEADS_UP)) {
+            Settings.Global.putInt(
+                context.contentResolver, Settings.Global.HEADS_UP_NOTIFICATIONS_ENABLED,
+                if (legacy.getBoolean(K_HEADS_UP, true)) 1 else 0,
+            )
+        }
         if (legacy.contains(K_THREE_SCREENSHOT)) system.threeScreenshot = legacy.getInt(K_THREE_SCREENSHOT, 0)
         if (legacy.contains(K_DND)) notifications.setInterruptionFilter(legacy.getInt(K_DND, NotificationManager.INTERRUPTION_FILTER_ALL))
         legacy.edit(commit = true) { clear() }
@@ -111,5 +122,6 @@ class SessionTweaks @Inject constructor(
         const val K_RINGER = "ringer"
         const val K_DND = "dnd"
         const val K_THREE_SCREENSHOT = "three_screenshot"
+        const val K_HEADS_UP = "heads_up"
     }
 }

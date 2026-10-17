@@ -48,6 +48,7 @@ class AppSettings(context: Context) {
     var autoDnd by observable.boolean(KEY_AUTO_DND, false)
     /** Session-scoped Game DND mode (0=Off, 1=No Banner, 2=Vibrate, 3=Silent). */
     var gameDndMode by observable.stringInt(KEY_GAME_DND_MODE, GameDndMode.OFF.value)
+    var danmaku by observable.boolean(KEY_DANMAKU, true)
     var lockBottomGesture by observable.boolean(KEY_LOCK_BOTTOM_GESTURE, false)
     val lockBottomGestureState get() = observable.booleanState(KEY_LOCK_BOTTOM_GESTURE, false)
     var noThreeScreenshot by observable.boolean(KEY_NO_THREE_SCREENSHOT, true)
@@ -169,6 +170,7 @@ class AppSettings(context: Context) {
         const val KEY_NO_THREE_SCREENSHOT = "pentas_no_three_screenshot"
         const val KEY_AUTO_DND = "pentas_auto_dnd"
         const val KEY_GAME_DND_MODE = "pentas_game_dnd_mode"
+        const val KEY_DANMAKU = "pentas_danmaku"
         const val KEY_CALL_OVERLAY = "pentas_call_overlay"
         const val KEY_MEMORY_MANAGEMENT = "pentas_memory_management"
         const val KEY_CACHE_MANAGEMENT = "pentas_cache_management"
