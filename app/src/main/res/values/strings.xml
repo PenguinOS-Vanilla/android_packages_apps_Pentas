@@ -37,4 +37,6 @@
     <string name="hide_hud_unavailable">This game doesn\'t give its 3D apart from the HUD</string>
     <string name="hide_hud_restart">Hide HUD applies after the game restarts</string>
     <string name="tile_stats_record">Record stats</string>
+    <string name="call_answered">Answered call from %1$s</string>
+    <string name="call_declined">Declined call from %1$s</string>
 </resources>
