@@ -4,6 +4,7 @@
  */
 package org.yasvara.pentas.thermal
 
+import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -19,19 +20,31 @@ object KernelNodeIO {
 
     private const val TAG = "KernelNodeIO"
     private const val READ_BUF_SIZE = 4096
+    private const val OPEN_BACKOFF_MS = 15_000L
 
     /** A cached, pre-opened node handle. */
     private class NodeHandle(val path: String, val writable: Boolean) {
         var fd: FileDescriptor? = null
+        var nextOpenAttemptMs = 0L
+        var openFailure: String? = null
         val buf = ByteArray(READ_BUF_SIZE)
 
         fun ensureOpen(): FileDescriptor? {
             fd?.let { return it }
+            val now = SystemClock.elapsedRealtime()
+            if (now < nextOpenAttemptMs) return null
             return try {
                 val flags = if (writable) OsConstants.O_RDWR else OsConstants.O_RDONLY
-                Os.open(path, flags, 0).also { fd = it }
+                Os.open(path, flags, 0).also {
+                    fd = it
+                    nextOpenAttemptMs = 0L
+                    openFailure = null
+                }
             } catch (e: Exception) {
-                null // Missing node or EACCES — caller logs once via exists()
+                openFailure = e.toString()
+                // Missing/denied sysfs nodes must not be reopened on every telemetry tick.
+                nextOpenAttemptMs = now + OPEN_BACKOFF_MS
+                null
             }
         }
 
@@ -49,6 +62,12 @@ object KernelNodeIO {
 
     fun exists(path: String): Boolean = File(path).exists()
 
+    /** Open a writable sysfs handle without changing its value. */
+    fun isWritable(path: String): Boolean {
+        val handle = writeHandles.getOrPut(path) { NodeHandle(path, writable = true) }
+        return synchronized(handle) { handle.ensureOpen() != null }
+    }
+
     /**
      * Read the node content as a trimmed string, or null on failure.
      * Zero allocation beyond the returned String.
@@ -57,7 +76,8 @@ object KernelNodeIO {
         val handle = readHandles.getOrPut(path) { NodeHandle(path, writable = false) }
         synchronized(handle) {
             repeat(2) { attempt ->
-                val fd = handle.ensureOpen() ?: return failOnce(path, "open for read")
+                val fd = handle.ensureOpen()
+                    ?: return failOnce(path, "open for read: ${handle.openFailure}")
                 try {
                     val n = Os.pread(fd, handle.buf, 0, READ_BUF_SIZE, 0)
                     if (n <= 0) return null
