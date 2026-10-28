@@ -126,6 +126,12 @@
 
         <activity
             android:process=":ui"
+            android:name=".app.HelpActivity"
+            android:exported="false"
+            android:theme="@style/PentasTheme" />
+
+        <activity
+            android:process=":ui"
             android:name=".thermal.custom.CustomProfileListActivity"
             android:exported="false"
             android:theme="@style/PentasTheme" />

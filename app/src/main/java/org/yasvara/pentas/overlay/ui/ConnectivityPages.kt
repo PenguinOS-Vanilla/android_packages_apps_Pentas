@@ -61,6 +61,7 @@ import org.yasvara.pentas.ui.kit.SettingRow
 import org.yasvara.pentas.ui.kit.Toggle
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
+import org.yasvara.pentas.telemetry.network.PingSource
 
 /** Re-runs [onEvent] whenever one of [actions] is broadcast, while composed. */
 @Composable
@@ -200,6 +201,18 @@ fun PingPage() {
                 Spacer(Modifier.weight(1f))
                 val rttText = if (net.rttMs > 0) "${net.rttMs} ms ±${net.jitterMs}" else "—"
                 Text(rttText, style = num(11.5.sp, 600), color = if (net.rttMs >= 120) cs.error else cs.primary)
+            }
+
+            // Without pantaud the latency is pinged, not passive TCP RTT: say what was measured.
+            o.network.pingSource?.let { source ->
+                Text(
+                    when (source) {
+                        PingSource.GAME_ENDPOINTS -> "Estimated RTT to the game's servers, by ICMP or a TCP connect; it may differ from the game's own ping."
+                        PingSource.NETWORK_ROUTE -> "The game's servers can't be seen, so this is the network's DNS server or gateway, not game-server latency."
+                        PingSource.NONE -> "Waiting for a measurable endpoint from this game."
+                    },
+                    style = label(11.sp), color = cs.onSurfaceVariant,
+                )
             }
 
             UnifiedNetGraph(net, wifiColor, cellColor, txColor, Modifier.fillMaxWidth().height(92.dp))
