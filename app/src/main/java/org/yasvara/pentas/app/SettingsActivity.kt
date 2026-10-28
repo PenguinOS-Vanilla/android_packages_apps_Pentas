@@ -227,6 +227,24 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
             )
         }
 
+        item {
+            val cs = MaterialTheme.colorScheme
+            Spacer(Modifier.height(12.dp))
+            BentoCard(Modifier.fillMaxWidth(), onClick = {
+                context.startActivity(Intent(context, HelpActivity::class.java))
+            }) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Icon(Sym.Info, contentDescription = null, tint = cs.primary, modifier = Modifier.size(24.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Help & guide", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
+                        Text("Learn how games, the sidebar, sessions and device features work.",
+                            fontSize = 13.sp, lineHeight = 18.sp, color = cs.onSurfaceVariant)
+                    }
+                    Icon(Sym.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+                }
+            }
+        }
+
         item { SectionLabel("Customization Studio") }
         item { PentasCustomizationStudio(appSettings) }
 

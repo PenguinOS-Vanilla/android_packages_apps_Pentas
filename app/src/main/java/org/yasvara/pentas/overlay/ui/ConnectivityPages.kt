@@ -66,6 +66,7 @@ import org.yasvara.pentas.ui.kit.Section
 import org.yasvara.pentas.ui.kit.Toggle
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
+import org.yasvara.pentas.telemetry.network.PingSource
 
 private val CellColor = Color(0xFF6EE7B7)
 private val TxColor = Color(0xFFFBBF24)
@@ -371,6 +372,18 @@ fun PingPage() {
                         .clip(CircleShape)
                         .background(if (highRtt) cs.errorContainer else cs.surfaceContainerHigh)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+
+            // Without pantaud the latency is pinged, not passive TCP RTT: say what was measured.
+            o.network.pingSource?.let { source ->
+                Text(
+                    when (source) {
+                        PingSource.GAME_ENDPOINTS -> "Estimated RTT to the game's servers, by ICMP or a TCP connect; it may differ from the game's own ping."
+                        PingSource.NETWORK_ROUTE -> "The game's servers can't be seen, so this is the network's DNS server or gateway, not game-server latency."
+                        PingSource.NONE -> "Waiting for a measurable endpoint from this game."
+                    },
+                    style = label(11.sp), color = cs.onSurfaceVariant,
                 )
             }
 

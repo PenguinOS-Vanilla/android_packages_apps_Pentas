@@ -40,6 +40,12 @@ class NetworkTelemetry @Inject constructor(
         feed = scope.launch { FallbackNetSampler(context).run(ping, bus::publishFallbackNet) }
     }
 
+    /**
+     * What the fallback's latency measures, or null when pantaud reports it. Read in a
+     * composition to follow it.
+     */
+    val pingSource: PingSource? get() = if (bus.isNativeDaemonInstalled) null else ping.source.value
+
     fun stop() {
         val running = feed ?: return
         running.cancel()
