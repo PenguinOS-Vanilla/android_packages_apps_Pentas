@@ -28,6 +28,7 @@ import org.yasvara.pentas.charging.ChargingProfiles
 import org.yasvara.pentas.thermal.custom.CustomProfileRepository
 import org.yasvara.pentas.data.SettingsIO
 import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.DisplayNodes
 import org.yasvara.pentas.device.Ledger
 
 /**
@@ -364,20 +365,33 @@ class ThermalController @Inject constructor(
         return true
     }
 
-    /** Kernel game boost: migt frame boost and load tracking, metis fboost, WALT sched_boost. */
+    /**
+     * Kernel game boost: migt frame boost and load tracking, metis fboost, the thermal boost
+     * hint. Only nodes this kernel lets Pentas write are touched; on a 6.6 kernel without
+     * migt/metis that is often none, and the gaming sconfig is the whole boost. WALT's
+     * sched_boost is left to the QTI perf HAL: it is root-only, and a second writer fights its
+     * perf locks, pinning every task to the big cores.
+     */
     private fun applyGameBoost(enable: Boolean) {
         if (enable == gameBoostActive) return
         gameBoostActive = enable
 
-        KernelNodeIO.write(ThermalNodes.MIGT_FRAME_BOOST, enable)
-        KernelNodeIO.write(ThermalNodes.MIGT_FLT_TARGET_FPS, if (enable) 120 else 0)
-        KernelNodeIO.write(ThermalNodes.MIGT_FLT_PREBOOST, enable)
-        KernelNodeIO.write(ThermalNodes.MIGT_GLK_DISABLE, !enable)
-        KernelNodeIO.write(ThermalNodes.METIS_FBOOST, enable)
-        KernelNodeIO.write(ThermalNodes.SCHED_BOOST, enable)
-        KernelNodeIO.write(ThermalNodes.THERMAL_BOOST, enable)
-        Log.i(TAG, "Game boost ${if (enable) "ENABLED" else "DISABLED"}")
+        val writes = listOf(
+            ThermalNodes.MIGT_FRAME_BOOST to enable.flag,
+            ThermalNodes.MIGT_FLT_TARGET_FPS to if (enable) "120" else "0",
+            ThermalNodes.MIGT_FLT_PREBOOST to enable.flag,
+            ThermalNodes.MIGT_GLK_DISABLE to (!enable).flag,
+            ThermalNodes.METIS_FBOOST to enable.flag,
+            ThermalNodes.THERMAL_BOOST to enable.flag,
+        ).filter { (node, _) -> KernelNodeIO.isWritable(node) }
+        writes.forEach { (node, value) -> KernelNodeIO.write(node, value) }
+        Log.i(TAG, "Game boost ${if (enable) "ENABLED" else "DISABLED"} (${writes.size} nodes)")
     }
+
+    private val Boolean.flag get() = if (this) "1" else "0"
+
+    /** thermal_message/screen_state is root-only on some kernels; then the hint is skipped. */
+    private val screenStateWritable by lazy { KernelNodeIO.isWritable(ThermalNodes.SCREEN_STATE) }
 
     private fun applyTempLimit() {
         setProp(ThermalProfiles.PROP_TEMP_LIMIT, tempLimit.toString())
@@ -425,6 +439,8 @@ class ThermalController @Inject constructor(
     // ── HBM (High Brightness Mode) ──────────────────────────────────────────
 
     private fun applyHbm() {
+        // No panel node: leave the setting alone, and never take over the user's brightness.
+        val hbm = DisplayNodes.hbm ?: return
         val enable = Settings.System.getIntForUser(
             resolver, ThermalProfiles.KEY_HBM_ENABLED, 0, UserHandle.USER_CURRENT
         ) == 1
@@ -443,7 +459,7 @@ class ThermalController @Inject constructor(
                 resolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
                 Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, UserHandle.USER_CURRENT
             )
-            KernelNodeIO.write(ThermalNodes.DISP_PARAM, ThermalNodes.DISP_PARAM_HBM_ON)
+            KernelNodeIO.write(hbm.path, hbm.on)
             Settings.System.putIntForUser(
                 resolver, Settings.System.SCREEN_BRIGHTNESS, 255, UserHandle.USER_CURRENT
             )
@@ -455,7 +471,7 @@ class ThermalController @Inject constructor(
             }
             Log.i(TAG, "HBM ON (saved brightness=$savedBrightness, timeout=${hbmTimeoutMinutes}min)")
         } else if (!enable && hbmActive) {
-            KernelNodeIO.write(ThermalNodes.DISP_PARAM, ThermalNodes.DISP_PARAM_HBM_OFF)
+            KernelNodeIO.write(hbm.path, hbm.off)
             Settings.System.putIntForUser(
                 resolver, Settings.System.SCREEN_BRIGHTNESS, savedBrightness,
                 UserHandle.USER_CURRENT
@@ -471,14 +487,12 @@ class ThermalController @Inject constructor(
     }
 
     private fun applyDcDimming() {
+        val dc = DisplayNodes.dc ?: return
         val enable = Settings.System.getIntForUser(
             resolver, ThermalProfiles.KEY_DC_DIMMING, 0, UserHandle.USER_CURRENT
         ) == 1
         if (enable != dcDimmingActive) {
-            KernelNodeIO.write(
-                ThermalNodes.DISP_PARAM,
-                if (enable) ThermalNodes.DISP_PARAM_DC_ON else ThermalNodes.DISP_PARAM_DC_OFF
-            )
+            KernelNodeIO.write(dc.path, dc.value(enable))
             dcDimmingActive = enable
         }
     }
@@ -486,6 +500,8 @@ class ThermalController @Inject constructor(
     // ── Battery Saver integration ───────────────────────────────────────────
 
     private fun onBatterySaverChanged() {
+        // The link is the power_save scene plus 60 Hz; without the node there is nothing to follow.
+        if (!DeviceSupport.powerSave) return
         val lowPower = Settings.Global.getInt(resolver, Settings.Global.LOW_POWER_MODE, 0) == 1
 
         if (lowPower && !batterySaverActive) {
@@ -500,8 +516,6 @@ class ThermalController @Inject constructor(
 
             runCatching {
                 savedPeakRefreshRate = Settings.System.getFloatForUser(
-        // The link is the power_save scene plus 60 Hz; without the node there is nothing to follow.
-        if (!DeviceSupport.powerSave) return
                     resolver, "peak_refresh_rate", 120f, UserHandle.USER_CURRENT
                 )
                 Settings.System.putFloatForUser(
@@ -531,14 +545,18 @@ class ThermalController @Inject constructor(
             object : android.content.BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: android.content.Intent) {
                     val on = intent.action == android.content.Intent.ACTION_SCREEN_ON
-                    handler.post { guarded("screen state") { KernelNodeIO.write(ThermalNodes.SCREEN_STATE, on) } }
+                    handler.post {
+                        guarded("screen state") {
+                            if (screenStateWritable) KernelNodeIO.write(ThermalNodes.SCREEN_STATE, on)
+                        }
+                    }
                 }
             },
             filter,
             null,
             handler,
         )
-        KernelNodeIO.write(ThermalNodes.SCREEN_STATE, true)
+        if (screenStateWritable) KernelNodeIO.write(ThermalNodes.SCREEN_STATE, true)
     }
 
     private fun registerChargerReceiver() {
