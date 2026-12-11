@@ -397,20 +397,26 @@ fun TouchEditor(pkg: String, pad: Boolean) {
         var on by remember(pkg) { mutableStateOf(touch.superReport(pkg)) }
         LaunchedEffect(on) { touch.refreshReportRate() }
         SwitchRow("Super touch", on, { on = it; touch.setSuperReport(pkg, it) }, tag = { LiveTag() })
-        SettingRow("Scan rate", value = "${touch.reportRateHz.intValue} Hz")
+        if (touch.reportsScanRate) SettingRow("Scan rate", value = "${touch.reportRateHz.intValue} Hz")
     }
     if (touch.isAvailable) Block(padding = 10.dp) {
         var stable by remember(pkg) { mutableStateOf(touch.stable(pkg)) }
         SettingRow("Touch response")
         Segmented(listOf("Fast" to false, "Stable" to true), stable, { stable = it; touch.setStable(pkg, it) })
     }
-    if (touch.isAvailable) Block(padding = 10.dp) {
+    if (touch.supportsEdgeFilter) Block(padding = 10.dp) {
         val levels = listOf("Off" to GameTouchModeManager.EDGE_OFF, "Low" to GameTouchModeManager.EDGE_LOW,
             "Mid" to GameTouchModeManager.EDGE_MEDIUM, "High" to GameTouchModeManager.EDGE_HIGH)
         var edge by remember(pkg) { mutableIntStateOf(touch.edgeFilter(pkg)) }
         val (edgeHelpActive, onEdgeHelp) = rememberPreviewHelp(TunerPreviewSpec.Touch(edgeLevel = edge))
         SettingRow("Edge rejection", tag = { LiveTag() }, helpActive = edgeHelpActive, onHelp = onEdgeHelp)
         Segmented(levels, edge, { edge = it; touch.setEdgeFilter(pkg, it) })
+        // Grip rejection lives only in the kernel filter.
+        if (touch.supportsKernelFilter) {
+            var grip by remember(pkg) { mutableIntStateOf(touch.gripSuppression(pkg)) }
+            SettingRow("Grip suppression")
+            Segmented(levels, grip, { grip = it; touch.setGripSuppression(pkg, it) })
+        }
     }
 }
 

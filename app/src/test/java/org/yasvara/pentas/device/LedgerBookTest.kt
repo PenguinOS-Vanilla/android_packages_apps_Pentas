@@ -21,6 +21,7 @@ class LedgerBookTest {
         val live = mutableMapOf(*values)
         val writes = mutableListOf<Pair<String, String>>()
         override fun read(id: String) = if (id in writeOnly) null else live[id]
+        override fun isWriteOnly(id: String) = id in writeOnly
         override fun write(id: String, value: String): Boolean {
             if (id in readOnly) return false
             live[id] = value
@@ -101,6 +102,32 @@ class LedgerBookTest {
         assertTrue(book.hold(io, "node:/bump", "1", session = false, orig = null))
         assertEquals(listOf("node:/bump" to "1"), io.writes)
         assertTrue(book.entries.isEmpty())
+    }
+
+    @Test
+    fun aWriteOnlyNodeIsUndoneOnlyWhenPentasSetIt() {
+        val bump = "wnode:/bump"
+        val io = FakeIo(writeOnly = setOf(bump))
+        val book = LedgerBook("b1")
+        // Never enabled: nothing to give back, and no blind "0".
+        assertFalse(book.release(io, bump))
+        assertTrue(io.writes.isEmpty())
+
+        book.session = 7 to "b1"
+        assertTrue(book.hold(io, bump, "1", session = true, orig = "0"))
+        assertTrue(book.holds(io, bump))
+        // Re-arming after the panel resumes writes again: the driver may have reset it.
+        assertTrue(book.hold(io, bump, "1", session = true, orig = "0"))
+        assertEquals(listOf(bump to "1", bump to "1"), io.writes)
+
+        // A dead session gets its "0" back.
+        book.heal(io)
+        assertEquals(bump to "0", io.writes.last())
+        assertTrue(book.entries.isEmpty())
+
+        book.hold(io, bump, "1", session = true, orig = "0")
+        assertTrue(book.release(io, bump))
+        assertEquals(bump to "0", io.writes.last())
     }
 
     @Test

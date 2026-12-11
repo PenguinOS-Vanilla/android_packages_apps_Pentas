@@ -16,7 +16,17 @@ internal class LedgerBook(private val boot: String) {
         /** The live value, or the target's fallback when it can't be read. */
         fun read(id: String): String?
         fun write(id: String, value: String): Boolean
+
+        /**
+         * A node that can be written but not read back (`touch_dev/bump_sample_rate` answers a
+         * read with EINVAL). It is taken to hold what Pentas last wrote, and every hold writes.
+         */
+        fun isWriteOnly(id: String): Boolean = false
     }
+
+    /** What [id] holds now; a write-only target is taken to hold what Pentas last wrote. */
+    private fun live(io: Io, id: String): String? =
+        if (io.isWriteOnly(id)) entries[id]?.last else io.read(id)
 
     class Entry(
         val orig: String,
@@ -36,8 +46,8 @@ internal class LedgerBook(private val boot: String) {
         private set
 
     fun hold(io: Io, id: String, value: String, session: Boolean, orig: String?): Boolean {
-        val live = io.read(id)
-        if (live != value && !io.write(id, value)) return false
+        val live = live(io, id)
+        if ((live != value || io.isWriteOnly(id)) && !io.write(id, value)) return false
         val e = entries[id]
         if (e == null) {
             // Without a known value from before Pentas there is nothing to give back.
@@ -59,23 +69,25 @@ internal class LedgerBook(private val boot: String) {
     }
 
     fun release(io: Io, id: String): Boolean {
-        val e = entries.remove(id) ?: return false
+        val e = entries[id] ?: return false
+        val ours = live(io, id) == e.last
+        entries.remove(id)
         dirty = true
-        return io.read(id) == e.last && io.write(id, e.orig)
+        return ours && io.write(id, e.orig)
     }
 
     fun reset(io: Io, id: String, value: String) {
         if (entries.remove(id) != null) dirty = true
-        if (io.read(id) != value) io.write(id, value)
+        if (io.isWriteOnly(id) || io.read(id) != value) io.write(id, value)
     }
 
-    fun holds(io: Io, id: String): Boolean = entries[id]?.let { io.read(id) == it.last } == true
+    fun holds(io: Io, id: String): Boolean = entries[id]?.let { live(io, id) == it.last } == true
 
     /** Session changes go back to what they replaced, and the session marker goes. */
     fun heal(io: Io) {
         for ((id, e) in entries.toList()) {
             if (!e.session) continue
-            if (io.read(id) == e.last) {
+            if (live(io, id) == e.last) {
                 io.write(id, e.base)
                 if (e.base != e.orig) {
                     e.last = e.base

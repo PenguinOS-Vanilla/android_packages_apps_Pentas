@@ -117,6 +117,7 @@ class SessionService : Hilt_SessionService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         step("sidebar configuration") { sidebar.onConfigurationChanged() }
+        step("touch configuration") { touch.onConfigurationChanged() }
     }
 
     private fun start(pkg: String, mode: Int) {
