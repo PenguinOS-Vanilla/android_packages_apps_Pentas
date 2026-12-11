@@ -87,6 +87,7 @@ import org.yasvara.pentas.ui.kit.Glyph
 import org.yasvara.pentas.ui.kit.Kit
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
+import org.yasvara.pentas.thermal.ThermalProfiles
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
@@ -127,7 +128,7 @@ class HyperOsTheme @Inject constructor() : GamebarTheme {
         val alpha = themePanelAlpha()
 
         val pkg = o.pkg
-        LaunchedEffect(pkg) { if (pkg != null) o.state.profile.intValue = o.perApp.thermalProfile(pkg) }
+        LaunchedEffect(pkg) { if (pkg != null) o.state.profile.intValue = ThermalProfiles.canonicalIndex(o.perApp.thermalProfile(pkg)) }
         val wildBoost = currentThermalTier(o.state.profile.intValue) == 2
 
         var activeTab by remember { mutableIntStateOf(0) } // 0 = Ultimate mode, 1 = Pentas Studio

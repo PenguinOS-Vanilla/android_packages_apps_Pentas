@@ -191,7 +191,7 @@ private fun loadGames(ctx: Context, deps: LibraryDeps): List<GameEntry> {
         .mapNotNull { pkg ->
             val info = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
             val name = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(pkg)
-            val thermalIdx = perApp.thermalProfile(pkg)
+            val thermalIdx = ThermalProfiles.canonicalIndex(perApp.thermalProfile(pkg))
             val thermal = if (thermalIdx == ThermalProfiles.PROFILE_INHERIT) "Global" else ThermalProfiles.nameOf(thermalIdx, customJson)
             val scale = perApp.resolution(pkg)
             val res = if (scale == "1.0") "Native 1.0×" else "${scale}×"

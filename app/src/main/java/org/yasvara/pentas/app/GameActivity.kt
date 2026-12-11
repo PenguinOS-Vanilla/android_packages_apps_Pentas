@@ -184,7 +184,7 @@ private fun Overview(pkg: String, deps: GameDeps, onOpen: (Part) -> Unit, finish
     val customJson = remember(rev) {
         Settings.System.getStringForUser(ctx.contentResolver, ThermalProfiles.KEY_CUSTOM_PROFILES, UserHandle.USER_CURRENT)
     }
-    val thermalIdx = remember(pkg, rev) { perApp.thermalProfile(pkg) }
+    val thermalIdx = remember(pkg, rev) { ThermalProfiles.canonicalIndex(perApp.thermalProfile(pkg)) }
     val thermalLabel = remember(thermalIdx, customJson) {
         if (thermalIdx == ThermalProfiles.PROFILE_INHERIT) "Follow global"
         else ThermalProfiles.nameOf(thermalIdx, customJson)
@@ -383,7 +383,7 @@ private fun Choice(title: String, selected: Boolean, index: Int, count: Int, onC
 @Composable
 private fun ThermalList(pkg: String, perApp: PerAppSettingStore) {
     val ctx = LocalContext.current
-    var current by remember { mutableIntStateOf(perApp.thermalProfile(pkg)) }
+    var current by remember { mutableIntStateOf(ThermalProfiles.canonicalIndex(perApp.thermalProfile(pkg))) }
     val options = remember {
         ThermalProfiles.options(
             Settings.System.getStringForUser(ctx.contentResolver, ThermalProfiles.KEY_CUSTOM_PROFILES, UserHandle.USER_CURRENT),

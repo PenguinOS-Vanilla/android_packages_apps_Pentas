@@ -147,7 +147,9 @@ private fun Global(revision: Int, finish: () -> Unit) {
     var customClocksOpen by remember { mutableStateOf(!clocks.isDefault) }
     var thermal by remember(revision) {
         mutableIntStateOf(
-            Settings.System.getIntForUser(cr, ThermalProfiles.KEY_THERMAL_PROFILE, 0, UserHandle.USER_CURRENT)
+            ThermalProfiles.canonicalIndex(
+                Settings.System.getIntForUser(cr, ThermalProfiles.KEY_THERMAL_PROFILE, 0, UserHandle.USER_CURRENT)
+            )
         )
     }
     var curve by remember(revision) { mutableStateOf(charging.getGlobalProfileId()) }
@@ -174,12 +176,12 @@ private fun Global(revision: Int, finish: () -> Unit) {
 
     var telemetry by remember { mutableStateOf(GlobalTelemetry()) }
     LaunchedEffect(Unit) {
-        while (true) {
-            telemetry = withContext(Dispatchers.IO) {
         // Zones by type, never by number: the numbering differs per device and kernel.
         val profile = withContext(Dispatchers.IO) { DeviceProfiles.get(ctx) }
         fun hottest(paths: List<String>) =
             paths.mapNotNull { KernelNodeIO.readLong(it)?.takeIf { v -> v > 0L } }.maxOrNull()?.let { it / 1000f }
+        while (true) {
+            telemetry = withContext(Dispatchers.IO) {
                 val cpu = hottest(profile.cpuTempPaths)
                 val gpu = hottest(profile.gpuTempPaths)
                 val chg = ChargeReadings.read()

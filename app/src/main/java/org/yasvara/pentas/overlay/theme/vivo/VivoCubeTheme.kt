@@ -78,6 +78,7 @@ import org.yasvara.pentas.overlay.theme.unifiedOverlayTiles
 import org.yasvara.pentas.ui.kit.Glyph
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
+import org.yasvara.pentas.thermal.ThermalProfiles
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -112,7 +113,7 @@ class VivoCubeTheme @Inject constructor() : GamebarTheme {
         val alpha = themePanelAlpha()
 
         val pkg = o.pkg
-        LaunchedEffect(pkg) { if (pkg != null) o.state.profile.intValue = o.perApp.thermalProfile(pkg) }
+        LaunchedEffect(pkg) { if (pkg != null) o.state.profile.intValue = ThermalProfiles.canonicalIndex(o.perApp.thermalProfile(pkg)) }
         val tier = currentThermalTier(o.state.profile.intValue)
 
         var activeTab by remember { mutableIntStateOf(0) } // 0 = Performance, 1 = Engine (Q-Chip), 2 = Game Tools

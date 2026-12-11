@@ -202,7 +202,7 @@ class ThermalController @Inject constructor(
 
     /** The one decision of which profile is live: battery saver, then the foreground app, then global. */
     private fun resolveIndex(): Int = when {
-        batterySaverActive -> ThermalProfiles.PROFILE_BATTERY_SAVER
+        batterySaverActive && DeviceSupport.powerSave -> ThermalProfiles.PROFILE_BATTERY_SAVER
         // A missing entry means "follow global"; loadAppProfiles has already
         // normalised a stored 0 into a missing entry.
         else -> appProfiles[foregroundPackage] ?: thermalProfile
@@ -264,7 +264,10 @@ class ThermalController @Inject constructor(
         }
     }
 
-    private fun applySconfig(profileIndex: Int) {
+    private fun applySconfig(requestedIndex: Int) {
+        // A Battery Saver choice saved where power_save exists applies as Default without it,
+        // and is kept for when the node comes back.
+        val profileIndex = ThermalProfiles.effectiveIndex(requestedIndex)
         val sconfig = ThermalProfiles.PROFILE_SCONFIG[profileIndex]
 
         if (sconfig == -1) { // Auto → restore original
@@ -314,7 +317,7 @@ class ThermalController @Inject constructor(
         hold(sconfigNode, sconfig.toString()).also {
             if (it) {
                 sconfigHeld = true
-                hold(powersaveNode, if (powersave) "1" else "0")
+                if (DeviceSupport.powerSave) hold(powersaveNode, if (powersave) "1" else "0")
             }
         }
     }
@@ -407,6 +410,8 @@ class ThermalController @Inject constructor(
     // ── Battery Saver integration ───────────────────────────────────────────
 
     private fun onBatterySaverChanged() {
+        // The link is the power_save scene plus 60 Hz; without the node there is nothing to follow.
+        if (!DeviceSupport.powerSave) return
         val lowPower = Settings.Global.getInt(resolver, Settings.Global.LOW_POWER_MODE, 0) == 1
 
         if (lowPower && !batterySaverActive) {

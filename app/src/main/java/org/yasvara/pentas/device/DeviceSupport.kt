@@ -23,4 +23,10 @@ object DeviceSupport {
 
     /** A present but inaccessible node must not expose a switch that cannot apply. */
     val bypassCharging: Boolean by lazy { KernelNodeIO.isWritable(ThermalNodes.BYPASS_CHARGE) }
+
+    /**
+     * The Battery Saver thermal scene is the Default scene plus `power_save/powersave_mode`.
+     * Without that node it is plain Default, and following system Battery Saver changes nothing.
+     */
+    val powerSave: Boolean by lazy { KernelNodeIO.isWritable(ThermalNodes.POWERSAVE_MODE) }
 }

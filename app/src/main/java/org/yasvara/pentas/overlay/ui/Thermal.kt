@@ -69,7 +69,7 @@ private val DEFAULT_PINS = listOf(
 )
 
 /** Profiles worth offering in a game; scenes like Camera or Navigation are left out. */
-private val GAME_SCENES = listOf(0, 16, 3, 4, 2, 7, 5, 6, 1)
+private val GAME_SCENES = listOf(0, 16, 3, 4, 2, 1)
 
 private data class ThermalModel(val options: List<ThermalProfiles.ProfileOption>, val pins: List<Int>)
 
@@ -116,7 +116,7 @@ fun ThermalSwitcher() {
     var lastDir by remember { mutableIntStateOf(0) }
     val labelSlide = remember { Animatable(0f) }
 
-    LaunchedEffect(pkg) { current = o.perApp.thermalProfile(pkg) }
+    LaunchedEffect(pkg) { current = ThermalProfiles.canonicalIndex(o.perApp.thermalProfile(pkg)) }
     LaunchedEffect(current) {
         if (lastDir != 0) {
             labelSlide.snapTo(lastDir * 14f)
