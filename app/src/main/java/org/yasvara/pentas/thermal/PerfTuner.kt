@@ -113,18 +113,35 @@ class PerfTuner @Inject constructor(
     /** Clusters in policy order, which is also the thermal daemon's slot order. */
     val cpuClusters: List<CpuCluster> by lazy {
         deviceProfile.cpuClusters.mapIndexed { slot, spec ->
+            val listedFrequencies = KernelNodeIO
+                .readLongList("${spec.policyDir}/scaling_available_frequencies")
+                .filter { it > 0L }
+                .distinct()
+                .sorted()
+            val reportedMin = spec.hwMinKhz.takeIf { it > 0L }
+                ?: KernelNodeIO.readLong(ThermalNodes.cpuHwMin(spec.policyDir))?.takeIf { it > 0L }
+            val reportedMax = spec.hwMaxKhz.takeIf { it > 0L }
+                ?: KernelNodeIO.readLong(ThermalNodes.cpuHwMax(spec.policyDir))?.takeIf { it > 0L }
+            val frequencies = if (listedFrequencies.size > 1) listedFrequencies else if (
+                reportedMin != null && reportedMax != null && reportedMax > reportedMin
+            ) {
+                listOf(reportedMin, reportedMax)
+            } else listedFrequencies
+            val fallbackMin = frequencies.firstOrNull() ?: 0L
+            val fallbackMax = frequencies.lastOrNull() ?: fallbackMin
+            val hwMin = reportedMin?.takeIf { reportedMax == null || it <= reportedMax }
+                ?: fallbackMin
+            val hwMax = reportedMax?.takeIf { it >= hwMin } ?: fallbackMax
             CpuCluster(
                 slot = slot,
                 policyIndex = spec.policyIndex,
                 name = spec.name,
                 policyDir = spec.policyDir,
-                availableKhz = KernelNodeIO
-                    .readLongList("${spec.policyDir}/scaling_available_frequencies")
-                    .sorted(),
+                availableKhz = frequencies,
                 governors = KernelNodeIO
                     .readTokenList("${spec.policyDir}/scaling_available_governors"),
-                hwMinKhz = spec.hwMinKhz,
-                hwMaxKhz = spec.hwMaxKhz,
+                hwMinKhz = hwMin,
+                hwMaxKhz = hwMax,
                 defaultGovernor =
                     KernelNodeIO.read("${spec.policyDir}/scaling_governor") ?: "walt",
             )
@@ -134,15 +151,26 @@ class PerfTuner @Inject constructor(
     /** Detected GPU capabilities — derived from DeviceProfile's kgsl/devfreq node. */
     val gpuInfo: GpuInfo by lazy {
         val gpu = deviceProfile.gpu
-        val freqs = gpu?.availableFreqsPath
+        val listedFreqs = gpu?.availableFreqsPath
             ?.let { KernelNodeIO.readLongList(it) }
+            ?.filter { it > 0L }
+            ?.distinct()
             ?.sorted() ?: emptyList()
+        val reportedMin = gpu?.devfreqMinPath?.let { KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L } }
+            ?: gpu?.minClockMhzPath?.let { KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L }?.times(1_000_000L) }
+        val reportedMax = gpu?.devfreqMaxPath?.let { KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L } }
+            ?: gpu?.maxClockMhzPath?.let { KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L }?.times(1_000_000L) }
+        val freqs = if (listedFreqs.size > 1) listedFreqs else if (
+            reportedMin != null && reportedMax != null && reportedMax > reportedMin
+        ) {
+            listOf(reportedMin, reportedMax)
+        } else listedFreqs
         GpuInfo(
             availableHz = freqs,
             governors = gpu?.availableGovernorsPath
                 ?.let { KernelNodeIO.readTokenList(it) } ?: emptyList(),
-            hwMinHz = freqs.firstOrNull() ?: 0L,
-            hwMaxHz = freqs.lastOrNull() ?: 0L,
+            hwMinHz = if (listedFreqs.size > 1) freqs.first() else reportedMin ?: freqs.firstOrNull() ?: 0L,
+            hwMaxHz = if (listedFreqs.size > 1) freqs.last() else reportedMax ?: freqs.lastOrNull() ?: 0L,
             defaultGovernor =
                 gpu?.governorPath?.let { KernelNodeIO.read(it) } ?: "msm-adreno-tz",
         )
@@ -163,7 +191,39 @@ class PerfTuner @Inject constructor(
     fun cpuLiveMaxKhz(cluster: CpuCluster): Long =
         KernelNodeIO.readLong(ThermalNodes.cpuScalingMax(cluster.policyDir)) ?: 0L
 
-    fun gpuLiveMaxHz(): Long = KernelNodeIO.readLong(ThermalNodes.GPU_DEVFREQ_MAX) ?: 0L
+    fun gpuLiveMaxHz(): Long {
+        val gpu = deviceProfile.gpu
+        return gpu?.devfreqMaxPath?.let { KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L } }
+            ?: gpu?.maxClockMhzPath?.let {
+                KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L }?.times(1_000_000L)
+            }
+            ?: 0L
+    }
+
+    /**
+     * Clock controls apply only where the ROM lets Pentas write both ends of the range. On a
+     * 6.6 kernel cpufreq is system-writable, but devfreq and kgsl stay root-only unless the
+     * device tree hands them to system.
+     */
+    fun canTuneCpuRange(cluster: CpuCluster): Boolean =
+        KernelNodeIO.isWritable(ThermalNodes.cpuScalingMin(cluster.policyDir)) &&
+            KernelNodeIO.isWritable(ThermalNodes.cpuScalingMax(cluster.policyDir))
+
+    fun canTuneGpuRange(): Boolean = gpuDevfreqRangeWritable() || gpuKgslRangeWritable()
+
+    private fun gpuDevfreqRangeWritable(): Boolean {
+        val gpu = deviceProfile.gpu ?: return false
+        val minNode = gpu.devfreqMinPath ?: return false
+        val maxNode = gpu.devfreqMaxPath ?: return false
+        return KernelNodeIO.isWritable(minNode) && KernelNodeIO.isWritable(maxNode)
+    }
+
+    private fun gpuKgslRangeWritable(): Boolean {
+        val gpu = deviceProfile.gpu ?: return false
+        val minNode = gpu.minClockMhzPath ?: return false
+        val maxNode = gpu.maxClockMhzPath ?: return false
+        return KernelNodeIO.isWritable(minNode) && KernelNodeIO.isWritable(maxNode)
+    }
 
     // ── Application ─────────────────────────────────────────────────────────
 
@@ -268,7 +328,10 @@ class PerfTuner @Inject constructor(
             if (cluster.slot in 0 until 4) {
                 cpuCaps[cluster.slot] = maxReq ?: 0L
             }
-            if (daemonOwned) {
+            val tunable = cluster.availableKhz.size > 1 && canTuneCpuRange(cluster)
+            if (!tunable) {
+                // Read-only here: nothing to write, and nothing Pentas could have held.
+            } else if (daemonOwned) {
                 // Only manage min_freq/governor directly; apply immediate cap-down if above req.
                 applyNode(ThermalNodes.cpuScalingMin(cluster.policyDir), minReq, session)
                 if (maxReq != null) {
@@ -288,58 +351,73 @@ class PerfTuner @Inject constructor(
                     session = session,
                 )
             }
-            applyGovernor(
-                node = ThermalNodes.cpuGovernor(cluster.policyDir),
-                requested = tuning.governor,
-                supported = cluster.governors,
-                session = session,
-            )
-        }
-        SettingsIO.trySetProp(PROP_USER_CPU_CAPS, cpuCaps.joinToString(","))
-
-        if (gpuInfo.availableHz.isNotEmpty()) {
-            val minHz = snap(profile.gpuMinHz, gpuInfo.availableHz)
-            val maxHz = snap(profile.gpuMaxHz, gpuInfo.availableHz)
-            SettingsIO.trySetProp(PROP_USER_GPU_CAP, (maxHz ?: 0L).toString())
-            if (daemonOwned) {
-                applyNode(ThermalNodes.GPU_DEVFREQ_MIN, minHz, session)
-                applyNode(ThermalNodes.GPU_MIN_CLOCK_MHZ, minHz?.div(1_000_000), session)
-                if (maxHz != null) {
-                    val liveMax = KernelNodeIO.readLong(ThermalNodes.GPU_DEVFREQ_MAX)
-                    if (liveMax != null && liveMax > maxHz) {
-                        KernelNodeIO.write(ThermalNodes.GPU_DEVFREQ_MAX, maxHz)
-                    }
-                }
-            } else {
-                applyRange(
-                    minNode = ThermalNodes.GPU_DEVFREQ_MIN,
-                    maxNode = ThermalNodes.GPU_DEVFREQ_MAX,
-                    minReq = minHz,
-                    maxReq = maxHz,
-                    hwMin = gpuInfo.hwMinHz,
-                    hwMax = gpuInfo.hwMaxHz,
-                    session = session,
-                )
-                // kgsl MHz mirrors keep the vendor pwrlevel logic consistent
-                applyRange(
-                    minNode = ThermalNodes.GPU_MIN_CLOCK_MHZ,
-                    maxNode = ThermalNodes.GPU_MAX_CLOCK_MHZ,
-                    minReq = minHz?.div(1_000_000),
-                    maxReq = maxHz?.div(1_000_000),
-                    hwMin = gpuInfo.hwMinHz / 1_000_000,
-                    hwMax = gpuInfo.hwMaxHz / 1_000_000,
+            // Governors stay with the ROM unless it hands the node to system (H9).
+            val governorNode = ThermalNodes.cpuGovernor(cluster.policyDir)
+            if (tuning.governor == null || KernelNodeIO.isWritable(governorNode)) {
+                applyGovernor(
+                    node = governorNode,
+                    requested = tuning.governor,
+                    supported = cluster.governors,
                     session = session,
                 )
             }
-            applyGovernor(
-                node = ThermalNodes.GPU_GOVERNOR,
-                requested = profile.gpuGovernor,
-                supported = gpuInfo.governors,
-                session = session,
-            )
+        }
+        SettingsIO.trySetProp(PROP_USER_CPU_CAPS, cpuCaps.joinToString(","))
+
+        val gpu = deviceProfile.gpu
+        if (gpuInfo.availableHz.size > 1) {
+            val minHz = snap(profile.gpuMinHz, gpuInfo.availableHz)
+            val maxHz = snap(profile.gpuMaxHz, gpuInfo.availableHz)
+            SettingsIO.trySetProp(PROP_USER_GPU_CAP, (maxHz ?: 0L).toString())
+            val devfreqMin = gpu?.devfreqMinPath
+            val devfreqMax = gpu?.devfreqMaxPath
+            val kgslMin = gpu?.minClockMhzPath
+            val kgslMax = gpu?.maxClockMhzPath
+            val devfreqWritable = devfreqMin != null && devfreqMax != null && gpuDevfreqRangeWritable()
+            val kgslWritable = kgslMin != null && kgslMax != null && gpuKgslRangeWritable()
+            if (daemonOwned) {
+                if (devfreqWritable) {
+                    applyNode(devfreqMin!!, minHz, session)
+                    if (maxHz != null) {
+                        val liveMax = KernelNodeIO.readLong(devfreqMax!!)
+                        if (liveMax != null && liveMax > maxHz) KernelNodeIO.write(devfreqMax, maxHz)
+                    }
+                }
+                if (kgslWritable) applyNode(kgslMin!!, minHz?.div(1_000_000), session)
+            } else {
+                if (devfreqWritable) {
+                    applyRange(
+                        minNode = devfreqMin!!,
+                        maxNode = devfreqMax!!,
+                        minReq = minHz,
+                        maxReq = maxHz,
+                        hwMin = gpuInfo.hwMinHz,
+                        hwMax = gpuInfo.hwMaxHz,
+                        session = session,
+                    )
+                }
+                // kgsl MHz mirrors keep the vendor pwrlevel logic consistent, and some drivers
+                // offer only these.
+                if (kgslWritable) {
+                    applyRange(
+                        minNode = kgslMin!!,
+                        maxNode = kgslMax!!,
+                        minReq = minHz?.div(1_000_000),
+                        maxReq = maxHz?.div(1_000_000),
+                        hwMin = gpuInfo.hwMinHz / 1_000_000,
+                        hwMax = gpuInfo.hwMaxHz / 1_000_000,
+                        session = session,
+                    )
+                }
+            }
         } else {
             SettingsIO.trySetProp(PROP_USER_GPU_CAP, "0")
         }
+        gpu?.governorPath
+            ?.takeIf { profile.gpuGovernor == null || KernelNodeIO.isWritable(it) }
+            ?.let { node ->
+                applyGovernor(node = node, requested = profile.gpuGovernor, supported = gpuInfo.governors, session = session)
+            }
     }
 
     // ── Node ownership ──────────────────────────────────────────────────────
