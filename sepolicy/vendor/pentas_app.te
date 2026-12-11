@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Pentas (system_app) access to vendor types. DAC comes from mi_thermal_engine.rc.
-
-# WALT scheduler boost: /proc/sys/walt/sched_boost
-allow system_app proc_walt:dir r_dir_perms;
-allow system_app proc_walt:file rw_file_perms;
+#
+# Every device that ships Pentas builds this file, so it names only types that the common
+# Qualcomm vendor policy defines. Nodes that exist on some devices only (mi_display,
+# xm_power, power_save, touch_dev) and the TouchFeature HAL are granted by each device's
+# own sepolicy; Pentas probes for them at runtime and hides what it can't reach. Pentas
+# never writes /proc/sys/walt, which the perf HAL owns.
 
 # Adreno GPU control: /sys/class/kgsl/kgsl-3d0/{min,max}_clock_mhz,
 # devfreq/{min,max}_freq + governor, gpu_busy_percentage, freq tables
@@ -13,30 +15,9 @@ allow system_app vendor_sysfs_kgsl:dir r_dir_perms;
 allow system_app vendor_sysfs_kgsl:file rw_file_perms;
 allow system_app vendor_sysfs_kgsl:lnk_file r_file_perms;
 
-# MCA charging: wired_chg_curr, smart_night (bypass charging), input_suspend
-allow system_app vendor_sysfs_xm_power:dir r_dir_perms;
-allow system_app vendor_sysfs_xm_power:file rw_file_perms;
-
-# mi_thermald battery-saver interface: /sys/class/thermal/power_save/*
-allow system_app sysfs_power_save:dir r_dir_perms;
-allow system_app sysfs_power_save:file rw_file_perms;
-
-# Display: HBM / DC dimming via /sys/class/mi_display/disp-DSI-0/disp_param
-allow system_app vendor_sysfs_displayfeature:dir r_dir_perms;
-allow system_app vendor_sysfs_displayfeature:file rw_file_perms;
-
 # Battery temperature telemetry (read-only)
 allow system_app vendor_sysfs_battery_supply:dir r_dir_perms;
 allow system_app vendor_sysfs_battery_supply:file r_file_perms;
 
 # GPU clock frequency (kgsl sysfs)
 allow system_app vendor_sysfs_kgsl_gpuclk:file r_file_perms;
-
-# Xiaomi TouchFeature HAL (game mode, edge rejection, orientation). Newer vendor
-# stacks expose AIDL through servicemanager; Marble's vendor manifest exposes HIDL 1.0
-# through hwservicemanager. The HIDL hwservice type only exists on some devices, so it
-# is not named here: devices that declare it with hal_attribute_hwservice() grant find
-# to the client attribute below.
-typeattribute system_app hal_touchfeature_xiaomi_client;
-allow system_app hal_touchfeature_xiaomi_service:service_manager find;
-binder_call(system_app, hal_touchfeature_xiaomi_default)
