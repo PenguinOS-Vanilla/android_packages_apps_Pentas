@@ -42,6 +42,7 @@ import org.yasvara.pentas.utils.rememberAppIconCache
 import java.text.SimpleDateFormat
 import java.util.*
 import javax.inject.Inject
+import kotlinx.coroutines.launch
 
 @AndroidEntryPoint(ComponentActivity::class)
 class FpsStatsActivity : Hilt_FpsStatsActivity() {
@@ -89,7 +90,17 @@ fun FpsStatsListScreen(
     onSessionClick: (String) -> Unit,
     packageManager: PackageManager,
 ) {
-    var sessions by remember { mutableStateOf(repository.listSessions()) }
+    var sessions by remember { mutableStateOf(emptyList<SessionListItem>()) }
+    var loaded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    // The index lives on disk; read it off the main thread, and again after a delete.
+    fun reload(before: () -> Unit = {}) {
+        scope.launch {
+            sessions = withContext(Dispatchers.IO) { before(); repository.listSessions() }
+            loaded = true
+        }
+    }
+    LaunchedEffect(Unit) { reload() }
 
     Scaffold(
         containerColor = Color(0xFF0D0E1A),
@@ -136,7 +147,7 @@ fun FpsStatsListScreen(
             }
 
             // Sessions
-            if (sessions.isEmpty()) {
+            if (loaded && sessions.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -158,10 +169,7 @@ fun FpsStatsListScreen(
                         session = session,
                         packageManager = packageManager,
                         onClick = { onSessionClick(session.id) },
-                        onDelete = {
-                            repository.deleteSession(session.id)
-                            sessions = repository.listSessions()
-                        },
+                        onDelete = { reload { repository.deleteSession(session.id) } },
                     )
                 }
             }
