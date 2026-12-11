@@ -67,7 +67,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.SystemProperties
+import org.yasvara.pentas.device.DeviceProfile
 import org.yasvara.pentas.device.DeviceProfiles
+import org.yasvara.pentas.thermal.KernelNodeIO
+import org.yasvara.pentas.thermal.ThermalNodes
 import org.yasvara.pentas.touch.XiaomiTouchFeatureClient
 import org.yasvara.pentas.ui.theme.PentasTheme
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -84,7 +88,16 @@ import java.util.Locale
 private sealed interface DiagRow
 private data class StatusRow(val label: String, val ok: Boolean, val detail: String = "") : DiagRow
 private data class InfoRow(val label: String, val value: String) : DiagRow
-private data class NodeRow(val path: String, val exists: Boolean) : DiagRow
+/** [writable] is null for nodes Pentas only reads. */
+private data class NodeRow(val path: String, val exists: Boolean, val writable: Boolean? = null) : DiagRow {
+    val ok get() = exists && writable != false
+    val state get() = when {
+        !exists -> "missing"
+        writable == true -> "writable"
+        writable == false -> "read-only"
+        else -> "exists"
+    }
+}
 
 private data class DiagSection(
     val title: String,
@@ -440,8 +453,8 @@ private fun InfoRowView(row: InfoRow) {
 @Composable
 private fun NodeRowView(row: NodeRow) {
     val isDark = isSystemInDarkTheme()
-    val content = if (row.exists) okContent(isDark) else neutralContent(isDark)
-    val container = if (row.exists) okContainer(isDark) else neutralContainer(isDark)
+    val content = if (row.ok) okContent(isDark) else neutralContent(isDark)
+    val container = if (row.ok) okContainer(isDark) else neutralContainer(isDark)
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
@@ -455,7 +468,7 @@ private fun NodeRowView(row: NodeRow) {
             modifier = Modifier.weight(1f).padding(end = 10.dp),
         )
         StatusChip(
-            text = if (row.exists) "exists" else "missing",
+            text = row.state,
             content = content,
             container = container,
         )
@@ -504,23 +517,52 @@ private class Sec(val title: String, @androidx.annotation.DrawableRes val icon: 
     fun info(label: String, value: Any?) {
         rows += InfoRow(label, value.toString())
     }
-    fun node(path: String, exists: Boolean) {
-        rows += NodeRow(path, exists)
+    fun node(path: String, exists: Boolean, writable: Boolean? = null) {
+        rows += NodeRow(path, exists, writable)
     }
 }
 
-private val NODE_CHECKS = listOf(
-    "/sys/class/thermal/thermal_message/sconfig",
-    "/sys/class/thermal/thermal_zone0/temp",
-    "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
-    "/sys/class/kgsl/kgsl-3d0/gpu_available_frequencies",
-    "/sys/class/power_supply/battery/temp",
-    "/sys/class/power_supply/battery/current_now",
-    "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq",
-    "/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq",
-    "/sys/module/migt/parameters/frame_boost_enable",
-    "/sys/module/metis/parameters/mi_fboost_enable",
-)
+/**
+ * The nodes Pentas reads (false) or writes (true), resolved for this device. Write access is
+ * checked from inside the app, which is the real system_app view: a shell `ls -l` can't show
+ * the SELinux side.
+ */
+private fun nodeChecks(profile: DeviceProfile): List<Pair<String, Boolean>> = buildList {
+    fun read(path: String?) { if (path != null) add(path to false) }
+    fun write(path: String?) { if (path != null) add(path to true) }
+    write(ThermalNodes.SCONFIG)
+    write(ThermalNodes.POWERSAVE_MODE)
+    write(ThermalNodes.THERMAL_BOOST)
+    write(ThermalNodes.SCREEN_STATE)
+    write(ThermalNodes.MIGT_FRAME_BOOST)
+    write(ThermalNodes.METIS_FBOOST)
+    profile.cpuClusters.forEach { c ->
+        read(ThermalNodes.cpuCurFreq(c.policyDir))
+        write(ThermalNodes.cpuScalingMin(c.policyDir))
+        write(ThermalNodes.cpuScalingMax(c.policyDir))
+        write(ThermalNodes.cpuGovernor(c.policyDir))
+    }
+    profile.gpu?.let { g ->
+        g.busyPaths.forEach(::read)
+        read(g.availableFreqsPath)
+        write(g.devfreqMinPath)
+        write(g.devfreqMaxPath)
+        write(g.minClockMhzPath)
+        write(g.maxClockMhzPath)
+        write(g.governorPath)
+    }
+    profile.cpuTempPaths.take(1).forEach(::read)
+    profile.gpuTempPaths.take(1).forEach(::read)
+    read(profile.boardTempPath)
+    read(profile.batteryTempPath)
+    write(ThermalNodes.BYPASS_CHARGE)
+    write(ThermalNodes.DISP_PARAM)
+    listOf("hbm", "dc").forEach { name ->
+        write(SystemProperties.get("ro.pentas.display.${name}_node").takeIf { it.isNotEmpty() })
+    }
+    write("/sys/devices/virtual/touch/touch_dev/bump_sample_rate")
+    write("/sys/devices/virtual/touch/touch_dev/gamespace_touch_profile")
+}.distinctBy { it.first }
 
 private fun collectReport(context: Context): DiagReport {
     val profile = DeviceProfiles.get(context)
@@ -584,7 +626,10 @@ private fun collectReport(context: Context): DiagReport {
     }
 
     val nodes = Sec("Node Checks", SymId.Storage).apply {
-        NODE_CHECKS.forEach { p -> node(p, File(p).exists()) }
+        nodeChecks(profile).forEach { (p, written) ->
+            val exists = File(p).exists()
+            node(p, exists, if (written && exists) KernelNodeIO.isWritable(p) else if (written) false else null)
+        }
     }
 
     val sections = listOf(core, device, cpu, thermal, gpu, nodes)
@@ -606,9 +651,7 @@ private fun collectReport(context: Context): DiagReport {
                         if (r.detail.isNotEmpty()) "  (${r.detail})" else ""
                 )
                 is InfoRow -> sb.appendLine("  ${r.label}: ${r.value}")
-                is NodeRow -> sb.appendLine(
-                    "  ${if (r.exists) "[OK]      " else "[MISSING] "} ${r.path}"
-                )
+                is NodeRow -> sb.appendLine("  ${"[${r.state}]".padEnd(12)} ${r.path}")
             }
         }
         sb.appendLine()
