@@ -54,6 +54,7 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -103,6 +104,8 @@ import org.yasvara.pentas.utils.rememberAppIconCache
 import kotlin.math.roundToInt
 import org.yasvara.pentas.device.DeviceSupport
 import org.yasvara.pentas.device.PlatformSupport
+import org.yasvara.pentas.charging.ChargingCautionDialog
+import org.yasvara.pentas.charging.ChargingCautions
 
 /** Pentas settings: compact live session & global baseline banner, customization studio, library, performance, session rules. */
 @EntryPoint
@@ -574,8 +577,26 @@ private fun ChargingCard(
             )
         )
     }
-    val bypass = bypassMode != ThermalNodes.BYPASS_MODE_OFF
-    val bypassLabel = when (bypassMode) {
+    // Bypass needs a writable kernel node; the Video mode needs PentasService's video sessions.
+    val supportsBypass = DeviceSupport.bypassCharging
+    val modes = BYPASS_MODES.filter { (mode, _) ->
+        mode != ThermalNodes.BYPASS_MODE_GAMES_VIDEO || PlatformSupport.pentasService
+    }
+    val bypass = supportsBypass && bypassMode != ThermalNodes.BYPASS_MODE_OFF
+    var pendingBypass by remember { mutableStateOf<Int?>(null) }
+    pendingBypass?.let { next ->
+        ChargingCautionDialog(
+            title = ChargingCautions.BYPASS_TITLE,
+            text = ChargingCautions.BYPASS_TEXT,
+            onConfirm = {
+                pendingBypass = null
+                bypassMode = next
+                Settings.System.putIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, next, UserHandle.USER_CURRENT)
+            },
+            onDismiss = { pendingBypass = null },
+        )
+    }
+    val bypassLabel = when (if (supportsBypass) bypassMode else ThermalNodes.BYPASS_MODE_OFF) {
         ThermalNodes.BYPASS_MODE_FORCE -> "Bypass: Always"
         ThermalNodes.BYPASS_MODE_AUTO -> "Bypass: Games"
         ThermalNodes.BYPASS_MODE_GAMES_VIDEO -> "Bypass: Games + video"
@@ -623,12 +644,12 @@ private fun ChargingCard(
             }
             Spacer(Modifier.height(8.dp))
 
-            // 4-Mode Smart Bypass quick-selector pills (fully synced with GlobalActivity)
-            Row(
+            // Smart Bypass quick-selector pills (fully synced with GlobalActivity)
+            if (supportsBypass) Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                BYPASS_MODES.forEach { (mode, shortLabel) ->
+                modes.forEach { (mode, shortLabel) ->
                     val selected = bypassMode == mode
                     Box(
                         Modifier
@@ -638,10 +659,14 @@ private fun ChargingCard(
                             .background(if (selected) cs.primary else cs.surfaceContainerHighest)
                             .clickable(role = Role.RadioButton) {
                                 haptics.play(HapticToken.ChipSelect)
-                                bypassMode = mode
-                                Settings.System.putIntForUser(
-                                    cr, ThermalProfiles.KEY_BYPASS_CHARGING, mode, UserHandle.USER_CURRENT
-                                )
+                                if (ChargingCautions.turnsBypassOn(bypassMode, mode)) {
+                                    pendingBypass = mode
+                                } else {
+                                    bypassMode = mode
+                                    Settings.System.putIntForUser(
+                                        cr, ThermalProfiles.KEY_BYPASS_CHARGING, mode, UserHandle.USER_CURRENT
+                                    )
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {

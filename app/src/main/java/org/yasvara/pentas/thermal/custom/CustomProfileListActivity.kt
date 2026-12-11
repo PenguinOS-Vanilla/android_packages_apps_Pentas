@@ -65,6 +65,8 @@ import org.yasvara.pentas.ui.theme.PentasTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.unit.sp
 
 /** Custom thermal profiles: edit, activate, duplicate, delete. */
 @AndroidEntryPoint(ComponentActivity::class)
@@ -202,6 +204,24 @@ private fun ListRoot(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item { Spacer(Modifier.height(4.dp)) }
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Sym.Info, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                            Text(
+                                "Caution: Custom thermal curves directly alter kernel throttling thresholds. Higher trip points sustain performance but increase device surface temperatures.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                    }
+                }
                 itemsIndexed(profiles) { index, profile ->
                     ProfileRow(
                         profile = profile,

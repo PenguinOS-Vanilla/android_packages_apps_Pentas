@@ -52,6 +52,8 @@ import org.yasvara.pentas.ui.kit.num
 import org.yasvara.pentas.ui.theme.PentasTheme
 import javax.inject.Inject
 import kotlin.math.abs
+import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.PlatformSupport
 
 @AndroidEntryPoint(ComponentActivity::class)
 class ChargingProfileListActivity : Hilt_ChargingProfileListActivity() {
@@ -85,6 +87,7 @@ class ChargingProfileListActivity : Hilt_ChargingProfileListActivity() {
 
         var refresh by remember { mutableIntStateOf(0) }
         var showResetDialog by remember { mutableStateOf(false) }
+        var pendingBypass by remember { mutableStateOf<Int?>(null) }
 
         val profiles = remember(revision, refresh) { repository.loadAll() }
         val globalId = remember(revision, refresh) { repository.getGlobalProfileId() }
@@ -99,6 +102,19 @@ class ChargingProfileListActivity : Hilt_ChargingProfileListActivity() {
                     ThermalNodes.BYPASS_MODE_OFF, UserHandle.USER_CURRENT,
                 ).coerceIn(ThermalNodes.BYPASS_MODE_OFF, ThermalNodes.BYPASS_MODE_GAMES_VIDEO)
             )
+        }
+        fun selectBypass(next: Int) {
+            bypassMode = next
+            Settings.System.putIntForUser(
+                cr, ThermalProfiles.KEY_BYPASS_CHARGING, next, UserHandle.USER_CURRENT,
+            )
+            val label = when (next) {
+                ThermalNodes.BYPASS_MODE_FORCE -> "Bypass Always On"
+                ThermalNodes.BYPASS_MODE_AUTO -> "Bypass On for Games"
+                ThermalNodes.BYPASS_MODE_GAMES_VIDEO -> "Bypass On for Games and Video"
+                else -> "Bypass Off"
+            }
+            scope.launch { snackbar.showSnackbar(label) }
         }
 
         var readings by remember { mutableStateOf<ChargeReadings?>(null) }
@@ -160,17 +176,8 @@ class ChargingProfileListActivity : Hilt_ChargingProfileListActivity() {
                         readings = readings,
                         bypassMode = bypassMode,
                         onSelectBypass = { next ->
-                            bypassMode = next
-                            Settings.System.putIntForUser(
-                                cr, ThermalProfiles.KEY_BYPASS_CHARGING, next, UserHandle.USER_CURRENT,
-                            )
-                            val label = when (next) {
-                                ThermalNodes.BYPASS_MODE_FORCE -> "Bypass Always On"
-                                ThermalNodes.BYPASS_MODE_AUTO -> "Bypass On for Games"
-                                ThermalNodes.BYPASS_MODE_GAMES_VIDEO -> "Bypass On for Games and Video"
-                                else -> "Bypass Off"
-                            }
-                            scope.launch { snackbar.showSnackbar(label) }
+                            if (ChargingCautions.turnsBypassOn(bypassMode, next)) pendingBypass = next
+                            else selectBypass(next)
                         },
                     )
                 }
@@ -260,6 +267,15 @@ class ChargingProfileListActivity : Hilt_ChargingProfileListActivity() {
                     }
                 }
             }
+        }
+
+        pendingBypass?.let { next ->
+            ChargingCautionDialog(
+                title = ChargingCautions.BYPASS_TITLE,
+                text = ChargingCautions.BYPASS_TEXT,
+                onConfirm = { pendingBypass = null; selectBypass(next) },
+                onDismiss = { pendingBypass = null },
+            )
         }
 
         if (showResetDialog) {
@@ -381,8 +397,8 @@ class ChargingProfileListActivity : Hilt_ChargingProfileListActivity() {
                     MetricPill("Bypass", bpState, false, isBypass, Modifier.weight(1f))
                 }
 
-                // Quick 1-tap Bypass Mode selector
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Quick 1-tap Bypass Mode selector, where the kernel has a writable bypass node
+                if (DeviceSupport.bypassCharging) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -405,10 +421,11 @@ class ChargingProfileListActivity : Hilt_ChargingProfileListActivity() {
                         )
                     }
                     Segmented(
-                        options = listOf(
+                        options = listOfNotNull(
                             "Off" to ThermalNodes.BYPASS_MODE_OFF,
                             "Games" to ThermalNodes.BYPASS_MODE_AUTO,
-                            "+ Video" to ThermalNodes.BYPASS_MODE_GAMES_VIDEO,
+                            // Video sessions come only from PentasService.
+                            ("+ Video" to ThermalNodes.BYPASS_MODE_GAMES_VIDEO).takeIf { PlatformSupport.pentasService },
                             "Always" to ThermalNodes.BYPASS_MODE_FORCE,
                         ),
                         selected = bypassMode,

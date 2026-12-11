@@ -430,11 +430,8 @@ class ThermalController @Inject constructor(
             }
         }
 
-        if (KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE)) {
-            KernelNodeIO.write(ThermalNodes.BYPASS_CHARGE, mode)
-        } else {
-            KernelNodeIO.write(ThermalNodes.SMART_NIGHT, mode != ThermalNodes.BYPASS_MODE_OFF)
-        }
+        // Only a writable bypass node backs this; smart_night is a different feature.
+        if (DeviceSupport.bypassCharging) KernelNodeIO.write(ThermalNodes.BYPASS_CHARGE, mode)
     }
 
     // ── HBM (High Brightness Mode) ──────────────────────────────────────────
