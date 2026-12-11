@@ -181,7 +181,10 @@ private fun Overview(pkg: String, deps: GameDeps, onOpen: (Part) -> Unit, finish
     val listed = remember(pkg, rev) { deps.appLists().kindOf(pkg) == AppKind.GAME }
 
     val perApp = deps.perApp()
-    val scale = remember(pkg, rev) { perApp.resolution(pkg) }
+    // The render scale is read back from GameManager, a binder call: keep it off the main thread.
+    val scale by produceState<String?>(null, pkg, rev) {
+        value = withContext(Dispatchers.IO) { runCatching { perApp.resolution(pkg) }.getOrDefault("1.0") }
+    }
     val customJson = remember(rev) {
         Settings.System.getStringForUser(ctx.contentResolver, ThermalProfiles.KEY_CUSTOM_PROFILES, UserHandle.USER_CURRENT)
     }
@@ -193,7 +196,11 @@ private fun Overview(pkg: String, deps: GameDeps, onOpen: (Part) -> Unit, finish
     val clockScopeLabel = remember(pkg, rev) {
         if (deps.perf().clockScope(pkg) == PerfTuner.ClockScope.GLOBAL) "Global clocks" else "Own clocks"
     }
-    val resLabel = if (scale == "1.0") "Native" else "${scale}×"
+    val resLabel = when (scale) {
+        null -> "Checking…"
+        "1.0" -> "Native"
+        else -> "${scale}×"
+    }
 
     Screen(name, onBack = finish) {
         // Widescreen 16:9 banner + identity card (connected flat M3E split)
