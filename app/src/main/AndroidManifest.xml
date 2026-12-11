@@ -52,6 +52,9 @@
     <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Dolby without Nada: XiaomiDolby's or LunarisDolby's control provider. -->
+    <uses-permission android:name="co.aospa.dolby.xiaomi.permission.CONTROL" />
+    <uses-permission android:name="org.lunaris.dolby.permission.CONTROL" />
     <uses-permission android:name="yasvara.permission.MANAGE_SWARA" />
 
     <!--

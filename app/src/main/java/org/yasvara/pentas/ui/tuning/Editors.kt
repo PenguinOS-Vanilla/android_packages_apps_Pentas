@@ -52,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.yasvara.pentas.audio.DolbyBridge
+import org.yasvara.pentas.audio.DolbyProfileClient
 import org.yasvara.pentas.data.AngleDriver
 import org.yasvara.pentas.data.PerAppSettingStore
 import org.yasvara.pentas.data.RenderResolutionState
@@ -1365,20 +1366,74 @@ private fun HentakEditor(pkg: String) {
 @Composable
 fun SoundEditor(pkg: String?) {
     if (pkg != null && PlatformSupport.hentak) HentakEditor(pkg)
+    val ctx = LocalContext.current
+    val cs = MaterialTheme.colorScheme
     val dolby = rememberTuning().dolby()
-    LaunchedEffect(Unit) { dolby.refresh() }
+    LaunchedEffect(dolby) { dolby.refresh() }
     val st = dolby.state
+    val options = DolbyProfileClient.optionsFor(st.backend)
+    val viaNada = st.backend == DolbyBridge.Backend.NADA
     if (st.available) {
         Block(padding = 10.dp) {
-            SwitchRow("Dolby Atmos", st.enabled, dolby::setEnabled)
-            Segmented(
-                listOf("Dynamic" to DolbyBridge.PROFILE_DYNAMIC, "Movie" to DolbyBridge.PROFILE_MOVIE,
-                    "Music" to DolbyBridge.PROFILE_MUSIC, "Custom" to DolbyBridge.PROFILE_CUSTOM),
-                selected = st.profile, onSelect = dolby::setProfile,
+            SwitchRow("Dolby Atmos", st.enabled && st.ready, dolby::setEnabled, enabled = st.ready)
+            if (st.ready) {
+                options.balancedRows().forEach { row ->
+                    Segmented(row, selected = st.homeProfile, onSelect = dolby::setProfile)
+                }
+            }
+            Text(
+                when {
+                    !st.ready -> "The Dolby effect isn't ready. Open Dolby settings to check it."
+                    viaNada -> "For the device that is playing now. A game's own profile below goes over it."
+                    st.backend == DolbyBridge.Backend.LUNARIS -> "Used across apps."
+                    else -> "Used when a game has no profile of its own."
+                },
+                style = label(11.sp), color = cs.onSurfaceVariant,
             )
-            Text("For the device that is playing now. A game's own profile below goes over it.",
-                style = label(11.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Nada has no settings app of its own; the Dolby apps do.
+            if (!viaNada) Text(
+                "More sound controls",
+                Modifier.clip(RoundedCornerShape(8.dp)).clickable { DolbyBridge.openSettings(ctx) }
+                    .padding(vertical = 4.dp),
+                style = label(12.sp, 650), color = cs.primary,
+            )
         }
+        // The Dolby app's profile service switches per app; Nada keeps it in the game's profile.
+        if (pkg != null && st.ready && st.backend == DolbyBridge.Backend.XIAOMI) DolbyGameProfile(pkg, options)
     }
     if (pkg != null && PlatformSupport.nada) NadaEditor(pkg)
+}
+
+/** The Dolby profile [pkg] switches to while in front, kept by the Dolby app's profile service. */
+@Composable
+private fun DolbyGameProfile(pkg: String, options: List<Pair<String, Int>>) {
+    val ctx = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var assignment by remember(pkg) { mutableStateOf(DolbyProfileClient.Assignment()) }
+    LaunchedEffect(pkg) {
+        assignment = withContext(Dispatchers.IO) { DolbyProfileClient.getProfile(ctx, pkg) }
+    }
+    Section("Dolby for this game")
+    Block(padding = 10.dp) {
+        Text(
+            if (assignment.monitoringEnabled) "Switch profile when this game is in front."
+            else "Automatic switching is off in Dolby settings.",
+            style = label(11.sp),
+            color = if (assignment.monitoringEnabled) cs.onSurfaceVariant else cs.error,
+        )
+        (listOf("Follow default" to DolbyProfileClient.PROFILE_DEFAULT) + options).balancedRows().forEach { row ->
+            Segmented(row, selected = assignment.profile, onSelect = { selected ->
+                scope.launch {
+                    assignment = withContext(Dispatchers.IO) { DolbyProfileClient.setProfile(ctx, pkg, selected) }
+                }
+            })
+        }
+        if (!assignment.monitoringEnabled) Text(
+            "Set up automatic profiles",
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable { DolbyBridge.openSettings(ctx) }
+                .padding(vertical = 4.dp),
+            style = label(12.sp, 650), color = cs.primary,
+        )
+    }
 }
