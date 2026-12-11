@@ -29,6 +29,7 @@ import org.yasvara.pentas.ui.tuning.KelirEditor
 import org.yasvara.pentas.ui.tuning.SoundEditor
 import org.yasvara.pentas.ui.tuning.TouchEditor
 import org.yasvara.pentas.ui.tuning.VideoEditor
+import org.yasvara.pentas.device.PlatformSupport
 
 /** The tuner inside the sidebar: tabs on top, the shared per-game editors below. */
 @Composable
@@ -36,7 +37,9 @@ fun Tuner(mode: Int) {
     val o = LocalOverlay.current
     val pkg = o.pkg ?: return
     val game = mode == SidebarMode.MODE_GAME
-    val tabs = if (game) TunerTab.entries else listOf(TunerTab.KELIR, TunerTab.GRAPHICS, TunerTab.SOUND)
+    // Kelir (and the video editor in its tab) run in framefx.
+    val tabs = (if (game) TunerTab.entries else listOf(TunerTab.KELIR, TunerTab.GRAPHICS, TunerTab.SOUND))
+        .filter { it != TunerTab.KELIR || PlatformSupport.framefx }
     var tab by o.state.tunerTab
     if (tab !in tabs) tab = tabs.first()
     Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(Kit.Gap)) {

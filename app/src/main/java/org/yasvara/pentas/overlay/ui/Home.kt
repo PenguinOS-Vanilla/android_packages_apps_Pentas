@@ -114,6 +114,7 @@ import org.yasvara.pentas.ui.kit.rememberLinearReorderState
 import org.yasvara.pentas.ui.kit.segmentShape
 import org.yasvara.pentas.ui.tuning.rememberTuning
 import kotlin.math.abs
+import org.yasvara.pentas.device.DeviceSupport
 
 @Composable
 fun Home(mode: Int) {
@@ -172,7 +173,7 @@ private fun Header() {
     val haptics = LocalPentasHaptics.current
     val s by o.bus.snapshot.collectAsState()
     val cr = ctx.contentResolver
-    val canBypass = remember { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
+    val canBypass = DeviceSupport.bypassCharging
     var bypassMode by remember {
         mutableIntStateOf(Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT))
     }

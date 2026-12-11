@@ -74,6 +74,7 @@ import org.yasvara.pentas.ui.kit.Glyph
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.theme.ColorSource
 import kotlin.math.roundToInt
+import org.yasvara.pentas.device.DeviceSupport
 
 /** Opens Pentas per-game settings activity from any theme header. */
 fun openGameSettings(o: Overlay, context: Context) {
@@ -165,7 +166,7 @@ fun rememberMediaVolume(): Pair<Float, (Float) -> Unit> {
 fun rememberBypassCharging(): Triple<Boolean, Boolean, () -> Unit> {
     val ctx = LocalContext.current
     val cr = ctx.contentResolver
-    val available = remember { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
+    val available = DeviceSupport.bypassCharging
     var mode by remember {
         mutableIntStateOf(
             Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT),

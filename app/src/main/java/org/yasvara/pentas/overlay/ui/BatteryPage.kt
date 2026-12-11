@@ -45,6 +45,7 @@ import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
 import java.io.File
 import kotlin.math.abs
+import org.yasvara.pentas.device.DeviceSupport
 
 private data class Pack(
     val capacity: Int,
@@ -91,7 +92,7 @@ private fun readPack(cr: ContentResolver): Pack {
         design = b.num("CHARGE_FULL_DESIGN", 0L..20_000_000L) ?: 0L,
         cycles = b["CYCLE_COUNT"]?.trim()?.toIntOrNull() ?: 0,
         adapter = if (u["ONLINE"]?.trim() == "1") "%s · %.1f V".format(u["TYPE"] ?: "USB", (u.num("VOLTAGE_NOW", 0L..25_000_000L) ?: 0L) / 1e6) else null,
-        bypassMode = if (!KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE)) ThermalNodes.BYPASS_MODE_OFF
+        bypassMode = if (!DeviceSupport.bypassCharging) ThermalNodes.BYPASS_MODE_OFF
             else Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT),
         bypassState = state.getOrElse(0) { 0 },
         bypassDrainMa = state.getOrElse(1) { 0 },
