@@ -148,7 +148,9 @@ class SessionService : Hilt_SessionService() {
         step("touch") { touch.onGameStart(pkg) }
         step("charging") { charging.applyActiveProfile(pkg) }
         step("wifi lock") { wifiLock.acquire(pkg) }
-        step("network") { network.start() }
+        step("network") {
+            network.start(runCatching { packageManager.getApplicationInfo(pkg, 0).uid }.getOrDefault(0))
+        }
         step("widgets") { widgets.start() }
         step("calls") { calls.start() }
         step("call overlay") { callOverlay.start() }

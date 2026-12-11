@@ -133,6 +133,9 @@ class PantauClient @Inject constructor(
      */
     fun ensureConnected(consumers: Long = 0L): Boolean {
         if (consumers != 0L) desiredConsumers.set(consumers)
+        // Without pantaud the wake below waits out its timeout and makes init log a
+        // ctl.interface_start for a service that doesn't exist, on every caller.
+        if (!isNativeDaemonInstalled) return false
         if (Looper.myLooper() == Looper.getMainLooper()) {
             // Never perform blocking Binder wake on the UI thread!
             return isConnected

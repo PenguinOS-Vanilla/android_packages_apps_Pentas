@@ -24,6 +24,12 @@ import org.yasvara.pentas.overlay.monitor.ProcessUsage
 import org.yasvara.pentas.thermal.KernelNodeIO
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import org.yasvara.pentas.overlay.monitor.ProcessCpuSampler
 
 /** One cluster's live DVFS state. `scalingMax < hwMax` ⇒ a thermal ceiling is in force. */
 data class ClusterSnap(
@@ -94,7 +100,22 @@ class TelemetryBus @Inject constructor(
     val fpsHistory: StateFlow<List<Float>> = _fpsHistory.asStateFlow()
 
     private val _processes = MutableStateFlow<List<ProcessUsage>>(emptyList())
-    val processes: StateFlow<List<ProcessUsage>> = _processes.asStateFlow()
+
+    /**
+     * Top processes: pantaud's cgroup scan, or without it an in-process sampler that runs only
+     * while something collects (the Processes widget or the CPU card).
+     */
+    val processes: StateFlow<List<ProcessUsage>> = flow {
+        if (pantau.isNativeDaemonInstalled) {
+            emitAll(_processes)
+        } else {
+            val sampler = ProcessCpuSampler(context, topN = PROCESS_TOP_N)
+            while (currentCoroutineContext().isActive) {
+                runCatching { sampler.sample() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { emit(it) }
+                delay(PROCESS_TICK_MS)
+            }
+        }
+    }.flowOn(Dispatchers.IO).stateIn(scope, SharingStarted.WhileSubscribed(PROCESS_STOP_MS), emptyList())
 
     val isNativeDaemonInstalled: Boolean get() = pantau.isNativeDaemonInstalled
 
@@ -152,13 +173,14 @@ class TelemetryBus @Inject constructor(
             nativeLoop()
             return
         }
-        if (pantau.ensureConnected(PantauClient.MASK_PANEL_HOME)) {
-            usingNative = true
-            nativeLoop()
-            return
-        }
+        // No pantaud: waking it would only stall each panel open, so go straight to sysfs.
         usingNative = false
         fallbackLoop()
+    }
+
+    /** Without pantaud, [NetworkTelemetry][org.yasvara.pentas.telemetry.network.NetworkTelemetry]'s session sampler feeds the net snapshot. */
+    fun publishFallbackNet(net: NetSnapshot) {
+        if (!usingNative) _netSnapshot.value = net
     }
 
     private suspend fun nativeLoop() {
@@ -477,6 +499,9 @@ class TelemetryBus @Inject constructor(
         private const val CPU_TRIP_FALLBACK = 95f
         private const val GPU_TRIP_FALLBACK = 95f
         private const val GIB = 1_073_741_824f
+        private const val PROCESS_TOP_N = 12
+        private const val PROCESS_TICK_MS = 1500L
+        private const val PROCESS_STOP_MS = 5_000L
         private val WHITESPACE = Regex("\\s+")
     }
 }
