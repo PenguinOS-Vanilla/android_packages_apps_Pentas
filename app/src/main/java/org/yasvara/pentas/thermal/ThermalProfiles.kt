@@ -146,15 +146,54 @@ object ThermalProfiles {
     }
 
     /**
+     * Unique vendor thermal profiles mapping to distinct underlying sconfig behaviors.
+     * Omits duplicate alias presets (e.g. Genshin/Honkai pointing to Balanced Gaming,
+     * 4K Recording pointing to Camera, AR/VR pointing to Default).
+     */
+    val UNIQUE_PROFILE_INDICES = listOf(
+        0,  // Auto (-1)
+        1,  // Default (0)
+        2,  // Performance (10)
+        3,  // Balanced Gaming (20)
+        4,  // Heavy Gaming (13)
+        8,  // Camera (12)
+        10, // Video (21)
+        11, // Video Chat (4)
+        12, // Navigation (19)
+        13, // Phone Call (8)
+        16, // Battery Saver (-2)
+    )
+
+    /** The hidden presets above, keyed to the shown preset with the same sconfig. */
+    private val ALIAS_OF = mapOf(5 to 3, 6 to 3, 7 to 4, 9 to 8, 14 to 1, 15 to 1)
+
+    /** Default, the scene Battery Saver applies when the kernel has no power_save node. */
+    private const val PROFILE_DEFAULT = 1
+
+    /**
+     * The preset a picker should show for a stored [index]. A game saved on a hidden alias
+     * keeps its stored value, and still shows as selected. Battery Saver without
+     * [powerSave] is applied as Default, so it shows as Default.
+     */
+    fun canonicalIndex(index: Int, powerSave: Boolean = DeviceSupport.powerSave): Int {
+        val shown = ALIAS_OF[index] ?: index
+        return if (shown == PROFILE_BATTERY_SAVER && !powerSave) PROFILE_DEFAULT else shown
+    }
+
+    /** The preset actually applied for [index]: Battery Saver needs the power_save node. */
+    fun effectiveIndex(index: Int, powerSave: Boolean = DeviceSupport.powerSave): Int =
+        if (index == PROFILE_BATTERY_SAVER && !powerSave) PROFILE_DEFAULT else index
+
+    /**
      * Built-in scenes plus custom profiles. [firstName] renames index 0 ("Auto" globally,
      * "Follow global" per app); [builtinIndices] restricts the built-ins.
      */
     fun options(
         customJson: String?,
         firstName: String? = null,
-        builtinIndices: List<Int> = PROFILE_NAMES.indices.toList(),
+        builtinIndices: List<Int> = UNIQUE_PROFILE_INDICES,
     ): List<ProfileOption> {
-        val builtin = builtinIndices.map { i ->
+        val builtin = builtinIndices.filter { it != PROFILE_BATTERY_SAVER || DeviceSupport.powerSave }.map { i ->
             ProfileOption(i, if (i == 0 && firstName != null) firstName else PROFILE_NAMES[i])
         }
         // Custom curves are applied by the thermal daemon.
