@@ -26,8 +26,7 @@ object ThermalNodes {
     // ── metis.ko — Xiaomi VIP-task scheduler module ─────────────────────────
     const val METIS_FBOOST = "/sys/module/metis/parameters/mi_fboost_enable"
 
-    // ── WALT scheduler (walt.ko, /proc interface) ───────────────────────────
-    const val SCHED_BOOST = "/proc/sys/walt/sched_boost"
+    // WALT (/proc/sys/walt) is never written: it is root-only, and the QTI perf HAL owns it.
 
     // ── MCA charging (xm_power .ko) ─────────────────────────────────────────
     // WIRED_CHG_CURR/2 are OWNED BY mi_thermal_engine (sic.rs write_fcc). It
