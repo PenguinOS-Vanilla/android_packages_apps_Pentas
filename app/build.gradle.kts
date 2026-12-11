@@ -109,23 +109,17 @@ val sdkDir: File = when {
 val frameworkStubJar = sdkDir.resolve("stubs/framework.jar")
 check(frameworkStubJar.isFile) { "Missing ${frameworkStubJar.absolutePath} in Yasvara App SDK" }
 
+// PenguinOS ships neither Rekam nor pantaud, so only the libraries it has are linked. The
+// Pantau interface compiles from src/main/java/yasvara/pantau/IPantau.aidl instead of the
+// SDK's yasvara.pantau-java.jar, which would duplicate its classes.
 val pentasSdkJars = listOf(
     "libs/SettingsLibDisplayUtils.jar",
-    "libs/rekam-core.jar",
-    "libs/rekam-client.jar",
-    "libs/rekam-client-java.jar",
-    "libs/yasvara.pantau-java.jar",
-).map { sdkDir.resolve(it) }.filter { it.isFile }
-
-val pentasSdkAars = listOf(
-    "aars/rekam-controls.aar",
 ).map { sdkDir.resolve(it) }.filter { it.isFile }
 
 dependencies {
     compileOnly(fileTree(mapOf("dir" to "../system_libs", "include" to listOf("*.jar"))))
     compileOnly(files(frameworkStubJar))
     implementation(files(pentasSdkJars))
-    implementation(files(pentasSdkAars))
     implementation("androidx.activity:activity-compose:1.12.2")
     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
     implementation("androidx.compose.material3:material3:1.5.0-alpha16")

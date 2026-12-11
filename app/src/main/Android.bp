@@ -6,14 +6,16 @@ android_app {
     manifest: "AndroidManifest.xml",
     certificate: "platform",
     resource_dirs: ["res"],
+    // PenguinOS has no Yasvara platform modules, so the Nada client and the Pantau
+    // interface build from their in-tree copies (shared with the Gradle build).
     srcs: [
         "java/**/*.java",
         "java/**/*.kt",
-        ":yasvara-nada-aidl",
-        ":yasvara-nada-client",
+        "java/**/*.aidl",
     ],
-    // The Gradle build's copies of the two filegroups above.
-    exclude_srcs: ["java/com/android/server/yasvara/**/*"],
+    aidl: {
+        local_include_dirs: ["java"],
+    },
     static_libs: [
         "androidx.core_core-ktx",
         "kotlin-stdlib",
@@ -29,8 +31,6 @@ android_app {
         "androidx.lifecycle_lifecycle-runtime-compose",
         "kotlinx-coroutines-core",
         "SettingsLibDisplayUtils",
-        "rekam-controls",
-        "yasvara.pantau-java",
     ],
 
     kotlincflags: [

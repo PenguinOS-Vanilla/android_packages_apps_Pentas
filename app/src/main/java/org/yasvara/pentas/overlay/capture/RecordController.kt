@@ -4,66 +4,104 @@
  */
 package org.yasvara.pentas.overlay.capture
 
+import android.app.Activity
+import android.app.ActivityTaskManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import com.android.systemui.mediaprojection.MediaProjectionCaptureTarget
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import org.yasvara.pentas.overlay.OverlayState
 import org.yasvara.pentas.session.ActiveSessionStore
 import org.yasvara.pentas.session.SidebarMode
-import org.yasvara.rekam.RekamState
-import org.yasvara.rekam.client.RekamClient
-import org.yasvara.rekam.controls.RecordTarget
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** The sidebar's recorder, a client of Rekam, which keeps the settings; in a game it records only the game's task. */
+/**
+ * The sidebar's recorder. PenguinOS has no Rekam, so this drives SystemUI's screen recorder,
+ * which has no pause: [tap] starts or stops. In a game it records only the game's task.
+ */
 @Singleton
 class RecordController @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
     private val state: OverlayState,
     private val session: ActiveSessionStore,
 ) {
-    /** The binder the page's controls share with this rail. */
-    val client = RekamClient(context)
-    private val scope = MainScope()
-    private var job: Job? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val recorder = ComponentName("com.android.systemui", "com.android.systemui.screenrecord.RecordingService")
+    private var lastToggle = 0L
 
-    /** Mirrors Rekam's state while the panel is open. */
-    fun connect() {
-        client.connect(capabilities = true)
-        job?.cancel()
-        job = scope.launch {
-            client.state.collect { s ->
-                state.recording.value = s.phase != RekamState.IDLE
-                state.recordingSinceMs.longValue = s.sinceMs
-                state.recordingPaused.value = s.paused
-                state.recordedMs.longValue = s.recordedMs
-            }
-        }
+    /** Reads whether a recording is running while the panel is open. */
+    fun connect() = refresh()
+
+    fun disconnect() = main.removeCallbacksAndMessages(null)
+
+    /** Idle: starts recording (only the game when in one). Recording: stops. */
+    fun tap() = if (state.recording.value) stop() else start(gameMode)
+
+    fun start(gameOnly: Boolean) {
+        if (state.recording.value || !debounced()) return
+        runCatching {
+            val intent = Intent(ACTION_START).setComponent(recorder)
+                .putExtra("extra_resultCode", Activity.RESULT_OK)
+                .putExtra("extra_useAudio", AUDIO_INTERNAL)
+                .putExtra("extra_showTaps", false)
+            if (gameOnly) gameTask()?.let { intent.putExtra("extra_captureTarget", MediaProjectionCaptureTarget(null, it)) }
+            context.startForegroundService(intent)
+        }.onFailure { Log.w(TAG, "Screen record start failed", it) }
+        refreshSoon()
     }
 
-    fun disconnect() {
-        job?.cancel()
-        job = null
-        client.disconnect()
+    fun stop() {
+        if (!state.recording.value || !debounced()) return
+        runCatching { context.startService(Intent(ACTION_STOP).setComponent(recorder)) }
+            .onFailure { Log.w(TAG, "Screen record stop failed", it) }
+        refreshSoon()
     }
-
-    /** Idle: starts with Rekam's defaults. Recording: pauses or resumes; [stop] ends it. */
-    fun tap() {
-        when (client.state.value.phase) {
-            RekamState.IDLE -> start(session.mode == SidebarMode.MODE_GAME)
-            RekamState.RECORDING -> client.setPaused(!client.state.value.paused)
-        }
-    }
-
-    fun start(gameOnly: Boolean) = client.start(if (gameOnly) session.currentPackage else null)
-
-    /** What the page records: the game, or the entire screen. */
-    fun target(gameOnly: Boolean) = RecordTarget(if (gameOnly) session.currentPackage else null)
 
     val gameMode: Boolean get() = session.mode == SidebarMode.MODE_GAME
 
-    fun stop() = client.stop()
+    private fun debounced(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastToggle < DEBOUNCE_MS) return false
+        lastToggle = now
+        return true
+    }
+
+    /** The projection starts and stops asynchronously. */
+    private fun refreshSoon() = listOf(500L, 2000L, 4000L).forEach { main.postDelayed(::refresh, it) }
+
+    private fun refresh() {
+        val running = runCatching {
+            val mpm = context.getSystemService(MediaProjectionManager::class.java)
+            mpm.javaClass.getMethod("getActiveProjectionInfo").invoke(mpm) != null
+        }.getOrDefault(false)
+        state.recording.value = running
+        state.recordingPaused.value = false
+        state.recordingSinceMs.longValue = when {
+            !running -> 0L
+            state.recordingSinceMs.longValue == 0L -> SystemClock.elapsedRealtime()
+            else -> state.recordingSinceMs.longValue
+        }
+    }
+
+    private fun gameTask(): Int? = runCatching {
+        val pkg = session.currentPackage
+        ActivityTaskManager.getService().getTasks(10, false, true, -1)
+            .firstOrNull { it.topActivity?.packageName == pkg || it.baseActivity?.packageName == pkg }?.taskId
+    }.getOrNull()
+
+    private companion object {
+        const val TAG = "Pentas"
+        const val ACTION_START = "com.android.systemui.screenrecord.START"
+        const val ACTION_STOP = "com.android.systemui.screenrecord.STOP"
+        const val DEBOUNCE_MS = 1500L
+        /** ScreenRecordingAudioSource.INTERNAL */
+        const val AUDIO_INTERNAL = 1
+    }
 }
