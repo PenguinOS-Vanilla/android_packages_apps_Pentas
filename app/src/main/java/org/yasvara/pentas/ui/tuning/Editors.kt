@@ -75,6 +75,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import org.yasvara.pentas.device.PlatformSupport
 
 private fun factor(f: Float): String =
     if (abs(f - 1f) < 0.001f) "1.0" else "%.2f".format(f).trimEnd('0').trimEnd('.').let { if ('.' in it) it else "$it.0" }
@@ -122,9 +123,11 @@ fun GraphicsEditor(pkg: String, game: Boolean = true) {
             onSelect = { if (it > 1f || scale > 1f) commit(it) },
         )
     }
-    if (game) UpscaleEditor(pkg)
-    if (game) TextureEditor(pkg)
-    if (game) ShadingEditor(pkg)
+    // Upscale, texture and shading run in framefx.
+    val framefx = PlatformSupport.framefx
+    if (game && framefx) UpscaleEditor(pkg)
+    if (game && framefx) TextureEditor(pkg)
+    if (game && framefx) ShadingEditor(pkg)
     Block(padding = 10.dp) {
         var style by remember(pkg) { mutableIntStateOf(t.perApp().displayStyle(pkg)) }
         SettingRow("Display color", tag = { LiveTag() })
@@ -133,7 +136,8 @@ fun GraphicsEditor(pkg: String, game: Boolean = true) {
             selected = style, onSelect = { style = it; t.perApp().setDisplayStyle(pkg, it) },
         )
     }
-    Block(padding = 10.dp) {
+    // The DSPP switches are applied by Yasvara's system_server.
+    if (PlatformSupport.pentasService) Block(padding = 10.dp) {
         var gameContrast by remember(pkg) { mutableStateOf(t.perApp().dfGameContrast(pkg)) }
         var sdr2Hdr by remember(pkg) { mutableStateOf(t.perApp().dfSdr2Hdr(pkg)) }
         SettingRow("DisplayFeature (DSPP)", tag = { LiveTag() })
@@ -156,9 +160,11 @@ fun GraphicsEditor(pkg: String, game: Boolean = true) {
         )
     }
     if (!game) return
-    LepasEditor(pkg)
-    LuwesEditor(pkg)
-    TranslateEditor(pkg)
+    if (framefx) {
+        LepasEditor(pkg)
+        LuwesEditor(pkg)
+        TranslateEditor(pkg)
+    }
     Section("Advanced")
     Block(padding = 10.dp) {
         val angle = t.angle()
@@ -1069,7 +1075,7 @@ private fun HentakEditor(pkg: String) {
 
 @Composable
 fun SoundEditor(pkg: String?) {
-    if (pkg != null) HentakEditor(pkg)
+    if (pkg != null && PlatformSupport.hentak) HentakEditor(pkg)
     val dolby = rememberTuning().dolby()
     LaunchedEffect(Unit) { dolby.refresh() }
     val st = dolby.state
@@ -1085,5 +1091,5 @@ fun SoundEditor(pkg: String?) {
                 style = label(11.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if (pkg != null) NadaEditor(pkg)
+    if (pkg != null && PlatformSupport.nada) NadaEditor(pkg)
 }

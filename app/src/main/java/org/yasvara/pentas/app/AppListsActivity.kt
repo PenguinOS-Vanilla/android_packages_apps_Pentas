@@ -70,6 +70,8 @@ import org.yasvara.pentas.ui.kit.Segmented
 import org.yasvara.pentas.ui.kit.SwitchRow
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.theme.PentasTheme
+import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.PlatformSupport
 
 /** The game and video lists: which apps open the sidebar, and what bypass charging follows. */
 class AppListsActivity : ComponentActivity() {
@@ -106,7 +108,9 @@ private fun AppListsScreen(initial: AppKind, finish: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val deps = remember { EntryPointAccessors.fromApplication(ctx.applicationContext, AppListsDeps::class.java) }
     val lists = deps.appLists()
-    var tab by rememberSaveable { mutableStateOf(initial) }
+    // Video apps get a sidebar only from system_server's PentasService; without it the list is games only.
+    val video = PlatformSupport.pentasService
+    var tab by rememberSaveable { mutableStateOf(if (video) initial else AppKind.GAME) }
     var rev by remember { mutableIntStateOf(0) }
     var adding by remember { mutableStateOf(false) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
@@ -135,10 +139,10 @@ private fun AppListsScreen(initial: AppKind, finish: () -> Unit) {
     }
     val own = if (tab == AppKind.GAME) snap.state.games else snap.state.videos
 
-    Screen("Game & video apps", onBack = finish, actions = {
+    Screen(if (video) "Game & video apps" else "Game apps", onBack = finish, actions = {
         RoundButton(R.drawable.sym_add, "Add app", { adding = true }, size = 40.dp, active = true)
     }) {
-        Segmented(
+        if (video) Segmented(
             listOf("Games" to AppKind.GAME, "Video" to AppKind.VIDEO), tab, { tab = it }, height = 40.dp,
         )
 
@@ -235,7 +239,10 @@ private fun AppListsScreen(initial: AppKind, finish: () -> Unit) {
         }
 
         Text(
-            if (tab == AppKind.GAME) "Games open the game sidebar. Bypass charging set to Games runs while one is in front."
+            if (tab == AppKind.GAME) {
+                if (DeviceSupport.bypassCharging) "Games open the game sidebar. Bypass charging set to Games runs while one is in front."
+                else "Games open the game sidebar."
+            }
             else "Video and music apps open the video sidebar. Bypass charging set to Games + video also runs for them.",
             Modifier.padding(start = 4.dp, top = 8.dp),
             style = label(11.5.sp),

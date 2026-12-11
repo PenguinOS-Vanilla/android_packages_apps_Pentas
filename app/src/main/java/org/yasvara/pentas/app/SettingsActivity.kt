@@ -101,6 +101,8 @@ import org.yasvara.pentas.ui.settings.PentasCustomizationStudio
 import org.yasvara.pentas.ui.theme.PentasTheme
 import org.yasvara.pentas.utils.rememberAppIconCache
 import kotlin.math.roundToInt
+import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.PlatformSupport
 
 /** Pentas settings: compact live session & global baseline banner, customization studio, library, performance, session rules. */
 @EntryPoint
@@ -229,10 +231,12 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
         item { SectionLabel("Apps") }
         item {
             Group {
-                LinkRow("Games", overview?.library?.games?.size?.let { countLabel(it) }, Position.FIRST) {
+                // Video apps get a sidebar only from system_server's PentasService.
+                val video = PlatformSupport.pentasService
+                LinkRow("Games", overview?.library?.games?.size?.let { countLabel(it) }, if (video) Position.FIRST else Position.SINGLE) {
                     AppListsActivity.start(context, AppKind.GAME)
                 }
-                LinkRow("Video apps", overview?.videoApps?.let { countLabel(it) }, Position.LAST) {
+                if (video) LinkRow("Video apps", overview?.videoApps?.let { countLabel(it) }, Position.LAST) {
                     AppListsActivity.start(context, AppKind.VIDEO)
                 }
             }
@@ -243,8 +247,13 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
             SessionsCard(overview) { context.startActivity(Intent(context, FpsStatsActivity::class.java)) }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ThermalCard(overview?.thermal, Modifier.weight(1f)) { CustomProfileListActivity.start(context) }
-                ChargingCard(overview?.chargingProfile, revision, Modifier.weight(1f)) { ChargingProfileListActivity.start(context) }
+                ThermalCard(overview?.thermal, Modifier.weight(1f)) {
+                    if (DeviceSupport.thermalDaemon) CustomProfileListActivity.start(context)
+                    else context.startActivity(Intent(context, GlobalActivity::class.java))
+                }
+                if (DeviceSupport.thermalDaemon) {
+                    ChargingCard(overview?.chargingProfile, revision, Modifier.weight(1f)) { ChargingProfileListActivity.start(context) }
+                }
             }
         }
 

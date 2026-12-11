@@ -89,6 +89,8 @@ import org.yasvara.pentas.ui.tuning.SoundEditor
 import org.yasvara.pentas.ui.tuning.TouchEditor
 import org.yasvara.pentas.ui.tuning.TunerPreviewCard
 import org.yasvara.pentas.ui.tuning.TunerPreviewController
+import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.PlatformSupport
 
 /** One game's page: widescreen banner identity, launch, tuning, and safe reset to global defaults. */
 class GameActivity : ComponentActivity() {
@@ -282,7 +284,7 @@ private fun Overview(pkg: String, deps: GameDeps, onOpen: (Part) -> Unit, finish
             }
         }
 
-        val kelirLabel = remember(pkg, rev) {
+        val kelirLabel = if (!PlatformSupport.framefx) null else remember(pkg, rev) {
             deps.kelir().slots(pkg).let { s ->
                 s.running?.let { "Slot ${s.active + 1} · ${it.nodes.size} filters" } ?: "Off"
             }
@@ -290,14 +292,15 @@ private fun Overview(pkg: String, deps: GameDeps, onOpen: (Part) -> Unit, finish
         val chargingLabel = remember(pkg, rev) {
             deps.charging().getAppProfileId(pkg)?.let { id -> deps.charging().getById(id)?.name } ?: "Follow global"
         }
-        val rows = listOf(
+        // Kelir runs in framefx; charging curves need the Yasvara thermal daemon.
+        val rows = listOfNotNull(
             Triple(Part.GRAPHICS, Sym.AspectRatio, resLabel),
-            Triple(Part.KELIR, Sym.Palette, kelirLabel),
+            if (PlatformSupport.framefx) Triple(Part.KELIR, Sym.Palette, kelirLabel) else null,
             Triple(Part.PERFORMANCE, Sym.Speed, clockScopeLabel),
             Triple(Part.THERMAL, Sym.Thermostat, thermalLabel),
             Triple(Part.TOUCH, Sym.TouchApp, null),
             Triple(Part.SOUND, Sym.GraphicEq, null),
-            Triple(Part.CHARGING, Sym.BatteryChargingFull, chargingLabel),
+            if (DeviceSupport.thermalDaemon) Triple(Part.CHARGING, Sym.BatteryChargingFull, chargingLabel) else null,
         )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             rows.forEachIndexed { i, (p, ic, v) -> NavRow(ic, p.title, v, i, rows.size) { onOpen(p) } }

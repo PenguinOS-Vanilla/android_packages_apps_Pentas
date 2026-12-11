@@ -437,14 +437,14 @@ private fun OplusPerformanceTab(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OplusPerfOptionCard(
+            if (kelirTile != null) OplusPerfOptionCard(
                 title = hdrFeatureName,
                 subtitle = if (kelirOn) "Active" else "Off",
                 selected = kelirOn,
                 accent = primaryAccent,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    kelirTile?.toggle() ?: o.state.tuner(TunerTab.KELIR)
+                    kelirTile.toggle()
                 },
                 modifier = Modifier.weight(1f),
             )

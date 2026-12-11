@@ -75,6 +75,7 @@ import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.theme.ColorSource
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import org.yasvara.pentas.device.DeviceSupport
 
 /** Formats battery wattage to 1 decimal place, clamping negative zero (e.g. -0.04f -> "0.0"). */
 fun formatWatts(powerW: Float): String {
@@ -172,7 +173,7 @@ fun rememberMediaVolume(): Pair<Float, (Float) -> Unit> {
 fun rememberBypassCharging(): Triple<Boolean, Boolean, () -> Unit> {
     val ctx = LocalContext.current
     val cr = ctx.contentResolver
-    val available = remember { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
+    val available = DeviceSupport.bypassCharging
     var mode by remember {
         mutableIntStateOf(
             Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT),

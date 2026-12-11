@@ -42,14 +42,18 @@ import org.yasvara.pentas.ui.tuning.KelirEditor
 import org.yasvara.pentas.ui.tuning.SoundEditor
 import org.yasvara.pentas.ui.tuning.TouchEditor
 import org.yasvara.pentas.ui.tuning.VideoEditor
+import org.yasvara.pentas.device.PlatformSupport
 
-private val MediaTabs = listOf(TunerTab.KELIR, TunerTab.GRAPHICS, TunerTab.SOUND)
+// Kelir (and the video editor in its tab) run in framefx.
 private val GameTabOptions = TunerTab.entries.map { it.label to it }
+    .filter { (_, tab) -> tab != TunerTab.KELIR || PlatformSupport.framefx }
 private val MediaTabOptions = listOf(
     "Video" to TunerTab.KELIR,
     "Display" to TunerTab.GRAPHICS,
     "Sound" to TunerTab.SOUND,
-)
+).filter { (_, tab) -> tab != TunerTab.KELIR || PlatformSupport.framefx }
+private val GameTabs = GameTabOptions.map { it.second }
+private val MediaTabs = MediaTabOptions.map { it.second }
 
 private val TabSlideSpec = spring<IntOffset>(dampingRatio = 0.88f, stiffness = 620f)
 private val TabFadeIn = spring<Float>(dampingRatio = 1f, stiffness = 1600f)
@@ -62,7 +66,7 @@ fun Tuner(mode: Int) {
     val o = LocalOverlay.current
     val pkg = o.pkg ?: return
     val game = mode == SidebarMode.MODE_GAME
-    val tabs = if (game) TunerTab.entries else MediaTabs
+    val tabs = if (game) GameTabs else MediaTabs
     val options = if (game) GameTabOptions else MediaTabOptions
     var tab by o.state.tunerTab
     val activeTab = if (tab in tabs) tab else tabs.first()

@@ -787,7 +787,7 @@ private fun VivoQChipEnginePanel(
         }
 
         // 3 stacked Q-Chip dark feature cards (`#4D000000`, `8dp` radius, `54dp` icon well)
-        VivoQChipCard(
+        if (kelirTile != null) VivoQChipCard(
             title = "Kelir Color Engine",
             subtitle = if (kelirOn) "Live color grading active · Tap to tune" else "Enhance contrast, HDR & visual presets",
             iconRes = R.drawable.sym_palette,

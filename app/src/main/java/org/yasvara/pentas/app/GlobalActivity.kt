@@ -76,6 +76,8 @@ import org.yasvara.pentas.ui.kit.num
 import org.yasvara.pentas.ui.theme.PentasTheme
 import org.yasvara.pentas.ui.tuning.ClockEditor
 import java.util.Locale
+import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.PlatformSupport
 
 /** The system-wide baseline every game starts from: live SoC telemetry, clocks, thermal scene, charging. */
 class GlobalActivity : ComponentActivity() {
@@ -166,7 +168,8 @@ private fun Global(revision: Int, finish: () -> Unit) {
         allThermalOptions.filter { it.index !in CORE_THERMAL_INDICES }
     }
     val curves = remember(revision) { charging.loadAll() }
-    val hasBypassNode = remember { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
+    val hasBypassNode = DeviceSupport.bypassCharging
+    val daemon = DeviceSupport.thermalDaemon
 
     var telemetry by remember { mutableStateOf(GlobalTelemetry()) }
     LaunchedEffect(Unit) {
@@ -209,7 +212,7 @@ private fun Global(revision: Int, finish: () -> Unit) {
                         color = cs.onSurface,
                     )
                     Text(
-                        "$activeThermalName · $activeCurveName",
+                        if (daemon) "$activeThermalName · $activeCurveName" else activeThermalName,
                         style = label(12.sp, 500),
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
@@ -437,10 +440,11 @@ private fun Global(revision: Int, finish: () -> Unit) {
                 }
             }
         }
-        NavRow(Sym.Add, "Custom thermal profiles", null, 0, 1) { CustomProfileListActivity.start(ctx) }
+        if (daemon) NavRow(Sym.Add, "Custom thermal profiles", null, 0, 1) { CustomProfileListActivity.start(ctx) }
 
         // ── Bento 4: Charging Curve & 4-Mode Smart Bypass ───────────────────────
-        Section("Charging & smart bypass")
+        // Bypass needs a writable bypass node; charging curves need the Yasvara thermal daemon.
+        if (hasBypassNode || daemon) Section("Charging & smart bypass")
         if (hasBypassNode) {
             Block(shape = RoundedCornerShape(24.dp), padding = 14.dp) {
                 Text("Bypass charging", style = label(14.sp, 650), color = cs.onSurface)
@@ -455,13 +459,15 @@ private fun Global(revision: Int, finish: () -> Unit) {
                     color = cs.onSurfaceVariant,
                 )
                 Segmented(
-                    options = listOf(
+                    // Games + video needs system_server's video sessions.
+                    options = listOfNotNull(
                         "Off" to ThermalNodes.BYPASS_MODE_OFF,
                         "Games" to ThermalNodes.BYPASS_MODE_AUTO,
-                        "Video" to ThermalNodes.BYPASS_MODE_GAMES_VIDEO,
+                        ("Video" to ThermalNodes.BYPASS_MODE_GAMES_VIDEO).takeIf { PlatformSupport.pentasService },
                         "Always" to ThermalNodes.BYPASS_MODE_FORCE,
                     ),
-                    selected = bypassMode,
+                    selected = bypassMode.takeIf { PlatformSupport.pentasService || it != ThermalNodes.BYPASS_MODE_GAMES_VIDEO }
+                        ?: ThermalNodes.BYPASS_MODE_AUTO,
                     onSelect = { next ->
                         bypassMode = next
                         Settings.System.putIntForUser(
@@ -474,7 +480,7 @@ private fun Global(revision: Int, finish: () -> Unit) {
         }
 
         val ids = listOf<String?>(null) + curves.map { it.id }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (daemon) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             ids.forEachIndexed { i, id ->
                 ListItem(
                     title = curves.firstOrNull { it.id == id }?.name ?: "Cool 90W (Default)",

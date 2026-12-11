@@ -51,6 +51,7 @@ import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
 import java.io.File
 import kotlin.math.abs
+import org.yasvara.pentas.device.DeviceSupport
 
 private fun tnum(size: TextUnit, weight: Int = 600) =
     num(size, weight).copy(fontFeatureSettings = "tnum")
@@ -119,7 +120,7 @@ fun BatteryPage() {
     var pack by remember { mutableStateOf<Pack?>(null) }
     var flow by remember { mutableStateOf(listOf<Float>()) }
     LaunchedEffect(Unit) {
-        val hasBypass = withContext(Dispatchers.IO) { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
+        val hasBypass = withContext(Dispatchers.IO) { DeviceSupport.bypassCharging }
         while (true) {
             val p = withContext(Dispatchers.IO) { readPack(cr, hasBypass) }
             pack = p

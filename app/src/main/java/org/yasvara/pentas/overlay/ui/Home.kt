@@ -122,6 +122,7 @@ import org.yasvara.pentas.ui.kit.segmentShape
 import org.yasvara.pentas.ui.tuning.rememberTuning
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import org.yasvara.pentas.device.DeviceSupport
 
 /** GPU-only tactile press-scale feedback without changing layout bounds or triggering relayout. */
 @Composable
@@ -264,9 +265,8 @@ private fun HeaderBatteryPill(modifier: Modifier = Modifier) {
     val panelOpen by o.widgets.panelOpen
     LaunchedEffect(panelOpen) {
         if (!panelOpen) return@LaunchedEffect
-        val exists = withContext(Dispatchers.IO) { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
-        canBypass = exists
-        if (!exists) return@LaunchedEffect
+        canBypass = withContext(Dispatchers.IO) { DeviceSupport.bypassCharging }
+        if (!canBypass) return@LaunchedEffect
         while (true) {
             val (mode, live) = withContext(Dispatchers.IO) {
                 val m = Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT)

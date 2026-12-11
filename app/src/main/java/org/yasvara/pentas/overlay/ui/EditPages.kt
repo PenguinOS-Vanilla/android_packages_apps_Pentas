@@ -233,7 +233,8 @@ private fun EditTilesTab(monitorSlots: MonitorSlotState) {
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        MonitorMetric.entries.forEach { candidate ->
+        // Only pantaud can read storage throughput.
+        MonitorMetric.entries.filter { it != MonitorMetric.IO || o.bus.isNativeDaemonInstalled }.forEach { candidate ->
             val pinnedIdx = metricSlots.indexOf(candidate)
             val isCurrent = pinnedIdx == selectedMetricSlot
             val isPinnedElsewhere = pinnedIdx >= 0 && !isCurrent

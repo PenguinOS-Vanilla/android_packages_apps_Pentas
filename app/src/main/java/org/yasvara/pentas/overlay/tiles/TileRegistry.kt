@@ -21,6 +21,7 @@ import org.yasvara.pentas.session.SessionTweaks
 import org.yasvara.pentas.touch.GameTouchModeManager
 import javax.inject.Inject
 import javax.inject.Singleton
+import org.yasvara.pentas.device.PlatformSupport
 
 /**
  * Everything the home can show as a quick toggle (one connected row of [TOGGLE_SLOTS]) or a
@@ -121,13 +122,16 @@ class TileRegistry @Inject constructor(
         add(FixedActionTile("widgets", context.getString(R.string.tile_widgets), R.drawable.sym_widgets) {
             state.open(Page.WIDGETS)
         })
-        add(KelirTile("kelir", context.getString(R.string.tile_kelir), R.drawable.sym_palette, kelir,
-            { session.currentPackage }) { state.tuner(TunerTab.KELIR) })
-        add(HideHudTile("hide_hud", context.getString(R.string.tile_hide_hud), R.drawable.sym_visibility_off, luwes,
-            { session.currentPackage }) { restart ->
-            val text = if (restart) R.string.hide_hud_restart else R.string.hide_hud_unavailable
-            android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
-        })
+        // Kelir and Luwes run in framefx. A saved layout keeps their slots for when it exists.
+        if (PlatformSupport.framefx) {
+            add(KelirTile("kelir", context.getString(R.string.tile_kelir), R.drawable.sym_palette, kelir,
+                { session.currentPackage }) { state.tuner(TunerTab.KELIR) })
+            add(HideHudTile("hide_hud", context.getString(R.string.tile_hide_hud), R.drawable.sym_visibility_off, luwes,
+                { session.currentPackage }) { restart ->
+                val text = if (restart) R.string.hide_hud_restart else R.string.hide_hud_unavailable
+                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+            })
+        }
         add(ToggleableTile("lock_gesture", context.getString(R.string.tile_lock_gesture), R.drawable.sym_lock,
             state.gestureLock, { state.onGestureLock(it) }))
         if (dolby.isAvailable) {

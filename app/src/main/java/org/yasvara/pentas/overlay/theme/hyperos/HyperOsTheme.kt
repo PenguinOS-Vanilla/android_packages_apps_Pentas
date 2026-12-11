@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.yasvara.pentas.R
+import org.yasvara.pentas.device.PlatformSupport
 import org.yasvara.pentas.overlay.LocalOverlay
 import org.yasvara.pentas.overlay.Page
 import org.yasvara.pentas.overlay.TunerTab
@@ -1046,8 +1047,9 @@ private fun HyperOsPentasStudioTab(
         }
 
         // Pentas Engine quick launcher rows
-        listOf(
-            Triple("Kelir Color Engine", "Live color grading & visual filters", R.drawable.sym_palette) to { o.state.tuner(TunerTab.KELIR) },
+        listOfNotNull(
+            (Triple("Kelir Color Engine", "Live color grading & visual filters", R.drawable.sym_palette) to { o.state.tuner(TunerTab.KELIR) })
+                .takeIf { PlatformSupport.framefx },
             Triple("Graphics & FrameFX", "Upscale, Luwes & texture tuning", R.drawable.sym_auto_awesome) to { o.state.tuner(TunerTab.GRAPHICS) },
             Triple("Touch Response", "Sampling rate & precision tuning", R.drawable.sym_touch_app) to { o.state.tuner(TunerTab.TOUCH) },
             Triple("Dolby & Audio", "Immersive gaming sound presets", R.drawable.sym_graphic_eq) to { o.state.tuner(TunerTab.SOUND) },

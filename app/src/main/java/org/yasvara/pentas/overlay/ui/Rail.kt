@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,6 +63,7 @@ import org.yasvara.pentas.ui.kit.moved
 import org.yasvara.pentas.ui.kit.num
 import org.yasvara.pentas.ui.kit.rememberLinearReorderState
 import kotlin.math.abs
+import org.yasvara.pentas.device.PlatformSupport
 
 /** mm:ss, or h:mm:ss past an hour. */
 internal fun clock(ms: Long): String {
@@ -123,7 +125,9 @@ fun Rail(close: () -> Unit) {
             }
         }
         if (recording && since > 0) RoundButton(R.drawable.sym_stop, "Stop recording", { o.record.stop() }, size = 40.dp)
-        RoundButton(R.drawable.sym_picture_in_picture, "Open an app in a window", {
+        val ctx = LocalContext.current
+        val freeform = remember { PlatformSupport.freeform(ctx) }
+        if (freeform) RoundButton(R.drawable.sym_picture_in_picture, "Open an app in a window", {
             o.state.appsPin.value = false; o.state.open(Page.APPS)
         }, size = 40.dp)
         ShortcutColumn(Modifier.weight(1f), close)
