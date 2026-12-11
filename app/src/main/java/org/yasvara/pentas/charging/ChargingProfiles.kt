@@ -45,6 +45,11 @@ object ChargingProfiles {
     }
 
     private fun detectMaxWatt(): Float {
+        // These device-tree nodes belong to Xiaomi's MCA charger (xm_power). Without it there
+        // is nothing to find, and looking under devicetree/base/soc is denied to system_app.
+        if (!runCatching { java.io.File("/sys/class/xm_power").exists() }.getOrDefault(false)) {
+            return DEFAULT_MAX_WATT
+        }
         val dtPaths = listOf(
             "/sys/firmware/devicetree/base/soc/mca_strategy_quick_charge/div_max_curr",
             "/sys/firmware/devicetree/base/soc/mca_strategy_quick_wireless_class/div_max_curr"
