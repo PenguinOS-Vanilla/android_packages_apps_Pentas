@@ -486,6 +486,11 @@ fun TouchEditor(
             )
         }
     }
+    // Without the HAL only the driver's boost switch is left, and nothing reports the live rate.
+    if (!touch.isAvailable && touch.supportsSuperReport) Block(padding = 10.dp) {
+        var on by remember(pkg) { mutableStateOf(touch.superReport(pkg)) }
+        SwitchRow("Super touch", on, { on = it; touch.setSuperReport(pkg, it) }, tag = { LiveTag() })
+    }
     if (touch.isAvailable) Block(padding = 10.dp) {
         var damping by remember(pkg) { mutableIntStateOf(touch.thpDamping(pkg)) }
         var dspProfile by remember(pkg) { mutableStateOf(touch.thpProfile(pkg)) }
@@ -577,13 +582,19 @@ fun TouchEditor(
         SettingRow("Touch response")
         Segmented(listOf("Fast" to false, "Stable" to true), stable, { stable = it; touch.setStable(pkg, it) })
     }
-    if (touch.isAvailable) Block(padding = 10.dp) {
+    if (touch.supportsEdgeFilter) Block(padding = 10.dp) {
         val levels = listOf("Off" to GameTouchModeManager.EDGE_OFF, "Low" to GameTouchModeManager.EDGE_LOW,
             "Mid" to GameTouchModeManager.EDGE_MEDIUM, "High" to GameTouchModeManager.EDGE_HIGH)
         var edge by remember(pkg) { mutableIntStateOf(touch.edgeFilter(pkg)) }
         val (edgeHelpActive, onEdgeHelp) = rememberPreviewHelp(TunerPreviewSpec.Touch(edgeLevel = edge))
         SettingRow("Edge rejection", tag = { LiveTag() }, helpActive = edgeHelpActive, onHelp = onEdgeHelp)
         Segmented(levels, edge, { edge = it; touch.setEdgeFilter(pkg, it) })
+        // Grip rejection lives only in the kernel filter.
+        if (touch.supportsKernelFilter) {
+            var grip by remember(pkg) { mutableIntStateOf(touch.gripSuppression(pkg)) }
+            SettingRow("Grip suppression")
+            Segmented(levels, grip, { grip = it; touch.setGripSuppression(pkg, it) })
+        }
     }
     if (touch.isAvailable) Block(padding = 10.dp) {
         var expert by remember(pkg) { mutableIntStateOf(touch.expertMode(pkg)) }

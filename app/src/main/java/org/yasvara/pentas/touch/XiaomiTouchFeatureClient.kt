@@ -206,10 +206,6 @@ object XiaomiTouchFeatureClient {
         MODE_YASVARA_THP_PROFILE,
     )
 
-    /** Sysfs node for optional GameSpace touch profile injection. */
-    private const val GAMESPACE_TOUCH_PROFILE_NODE =
-        "/sys/class/touch/touch_dev/gamespace_touch_profile"
-
     /** Whether [modeId] has any effect on this device; the HAL reports success either way. */
     fun isModeSupported(modeId: Int): Boolean =
         (modeId < KERNEL_MODE_NUM || modeId in HAL_CONSUMED_MODES) &&
@@ -245,10 +241,6 @@ object XiaomiTouchFeatureClient {
 
     @Volatile
     private var cachedOssThpSupported: Boolean = false
-
-    @Volatile
-    var lastPanelOrientation: Int = 0
-        private set
 
     private val restartListeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -405,12 +397,7 @@ object XiaomiTouchFeatureClient {
             if (result != 0) {
                 Log.w(TAG, "setTouchMode($modeId, $value) failed: ret=$result")
                 false
-            } else {
-                if (modeId == MODE_PANEL_ORIENTATION) {
-                    lastPanelOrientation = value.coerceIn(0, 3)
-                }
-                true
-            }
+            } else true
         } catch (e: RemoteException) {
             Log.e(TAG, "setTouchMode($modeId, $value) transact failed", e)
             false
@@ -471,22 +458,6 @@ object XiaomiTouchFeatureClient {
         defaultValue = getModeDefaultValue(modeId, displayId),
         current = getModeCurValue(modeId, displayId),
     )
-
-    /**
-     * Optional sysfs write hook for `/sys/class/touch/touch_dev/gamespace_touch_profile`.
-     * Gracefully returns false if the node is absent or blocked by SELinux.
-     */
-    fun writeGamespaceTouchProfile(profile: String): Boolean {
-        return try {
-            val file = java.io.File(GAMESPACE_TOUCH_PROFILE_NODE)
-            if (!file.exists() || !file.canWrite()) return false
-            file.writeText(profile)
-            true
-        } catch (e: Exception) {
-            Log.d(TAG, "gamespace_touch_profile write skipped: ${e.message}")
-            false
-        }
-    }
 
     /** Get an integer array for a specific mode value query. */
     fun getModeValue(modeId: Int): IntArray? {

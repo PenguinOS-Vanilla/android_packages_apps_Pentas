@@ -4,6 +4,8 @@
  */
 package org.yasvara.pentas.touch
 
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -12,19 +14,29 @@ import android.util.Log
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import dagger.hilt.android.qualifiers.ApplicationContext
 import org.yasvara.pentas.data.settings.TouchSettingsStore
+import org.yasvara.pentas.device.Ledger
+import org.yasvara.pentas.thermal.KernelNodeIO
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Owns the game touch profile on the vendor / OSS THP touch HAL: game mode for the whole session,
  * scan rate & OSS THP interpolation (60..15360 Hz) with anti-overshoot damping, response level,
- * edge rejection, expert preset, fine tuning modes (2..6 + THP 1051..1055), and optional
- * `gamespace_touch_profile` sysfs hook. Orientation comes from [TouchOrientationRelay].
+ * edge rejection, expert preset and fine tuning modes (2..6 + THP 1051..1055). Orientation comes
+ * from [TouchOrientationRelay].
+ *
+ * Kernels without the HAL can still offer two things. The OSS touch_dev filter
+ * ([KernelTouchFilterClient]) takes edge and grip rejection, and owns edge rejection wherever it
+ * exists, so the HAL's game edge zones stay off rather than rejecting twice. The driver's
+ * write-only `bump_sample_rate` node stands in for super report.
  */
 @Singleton
 class GameTouchModeManager @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val touchSettings: TouchSettingsStore,
+    private val ledger: Ledger,
 ) {
 
     enum class ScanRateOption(
@@ -91,6 +103,10 @@ class GameTouchModeManager @Inject constructor(
 
         /** Panel rate otherwise — also the NT36532's power-on default. */
         const val REPORT_RATE_NORMAL = 120
+
+        /** Boosted sampling on drivers without the HAL's super report. Reads fail with EINVAL. */
+        private const val BUMP_SAMPLE_RATE = "/sys/devices/virtual/touch/touch_dev/bump_sample_rate"
+        private val BUMP = Ledger.Target.WriteOnlyNode(BUMP_SAMPLE_RATE)
     }
 
     private val client = XiaomiTouchFeatureClient
@@ -102,15 +118,30 @@ class GameTouchModeManager @Inject constructor(
     private val worker = Handler(workerThread.looper)
 
     init {
-        client.addRestartListener { worker.post { if (isSessionActive) applyUserSettingsSync() } }
-        worker.post { refreshTransportSync() }
+        client.addRestartListener { post { if (isSessionActive) applyUserSettingsSync() } }
+        post { refreshTransportSync() }
+    }
+
+    /** Touch work runs in order on [worker]; a failing HAL or node must not crash the process. */
+    private fun post(block: () -> Unit) {
+        worker.post { runCatching(block).onFailure { Log.w(TAG, "Touch update failed", it) } }
     }
 
     val isAvailable: Boolean get() = client.isAvailable
 
-    /** Whether this device's HAL reports support for boosted panel sampling. */
-    val supportsSuperReport: Boolean
+    private val halSuperReport: Boolean
         get() = isAvailable && client.isModeSupported(XiaomiTouchFeatureClient.MODE_SUPER_REPORT_RATE)
+
+    private val bumpWritable: Boolean by lazy { KernelNodeIO.isWritable(BUMP_SAMPLE_RATE) }
+
+    /** Whether boosted panel sampling is available, through the HAL or the bump node. */
+    val supportsSuperReport: Boolean get() = halSuperReport || bumpWritable
+
+    /** The kernel's input-side edge/grip filter. */
+    val supportsKernelFilter: Boolean get() = KernelTouchFilterClient.isAvailable
+
+    /** Whether any backend takes an edge rejection level. */
+    val supportsEdgeFilter: Boolean get() = supportsKernelFilter || isAvailable
 
     /** Whether the active HAL implements Yasvara's OSS THP custom interpolation modes (20000/20001). */
     val supportsOssThpInterpolation: Boolean
@@ -124,6 +155,7 @@ class GameTouchModeManager @Inject constructor(
     val activeTransport: MutableState<String> = mutableStateOf(TRANSPORT_EVDEV)
     val ossThpFallbackActive: MutableState<Boolean> = mutableStateOf(false)
     val edgeFilterLevel = mutableIntStateOf(EDGE_OFF)
+    val gripSuppressionLevel = mutableIntStateOf(EDGE_OFF)
     val fastResponse: MutableState<Boolean> = mutableStateOf(true)
     val upThresholdLevel = mutableIntStateOf(TouchSettingsStore.DEFAULT_TUNE_LEVEL)
     val toleranceLevel = mutableIntStateOf(TouchSettingsStore.DEFAULT_TUNE_LEVEL)
@@ -141,14 +173,14 @@ class GameTouchModeManager @Inject constructor(
     fun onGameStart(packageName: String) {
         currentPackage = packageName
         isSessionActive = true
-        worker.post {
+        post {
             if (!isSessionActive || currentPackage != packageName) return@post
-            if (!isAvailable) {
+            if (isAvailable) {
+                client.setModePackageName(XiaomiTouchFeatureClient.MODE_GAME_PACKAGE_NAME, packageName)
+                client.setTouchMode(XiaomiTouchFeatureClient.MODE_GAME_START, 1)
+            } else {
                 Log.w(TAG, "Touch HAL unavailable")
-                return@post
             }
-            client.setModePackageName(XiaomiTouchFeatureClient.MODE_GAME_PACKAGE_NAME, packageName)
-            client.setTouchMode(XiaomiTouchFeatureClient.MODE_GAME_START, 1)
             applyUserSettingsSync()
             Log.i(TAG, "Game touch session started: $packageName")
         }
@@ -164,6 +196,7 @@ class GameTouchModeManager @Inject constructor(
             thpDspProfile.value = ThpDspProfile.BALANCED
             ossThpFallbackActive.value = false
             edgeFilterLevel.intValue = EDGE_OFF
+            gripSuppressionLevel.intValue = EDGE_OFF
             fastResponse.value = true
             upThresholdLevel.intValue = TouchSettingsStore.DEFAULT_TUNE_LEVEL
             toleranceLevel.intValue = TouchSettingsStore.DEFAULT_TUNE_LEVEL
@@ -171,7 +204,11 @@ class GameTouchModeManager @Inject constructor(
             tapStabilityLevel.intValue = TouchSettingsStore.DEFAULT_TUNE_LEVEL
             expertModePreset.intValue = EXPERT_CLASSIC
         }
-        worker.post {
+        post {
+            pushBump(false)
+            if (supportsKernelFilter) {
+                KernelTouchFilterClient.apply(KernelTouchFilterClient.Profile(orientation = kernelOrientation()))
+            }
             if (isAvailable) {
                 client.setTouchMode(XiaomiTouchFeatureClient.MODE_GAME_START, 0)
                 if (supportsOssThpInterpolation) {
@@ -196,7 +233,6 @@ class GameTouchModeManager @Inject constructor(
                 client.setTouchMode(XiaomiTouchFeatureClient.MODE_MOVE_JITTER, 0)
                 client.setTouchMode(XiaomiTouchFeatureClient.MODE_SUPER_REPORT_RATE, 0)
                 client.setTouchMode(XiaomiTouchFeatureClient.MODE_GAME_MODE, 0)
-                client.writeGamespaceTouchProfile("0 0 0")
                 refreshReportRateSync()
             }
             Log.i(TAG, "Game touch session stopped")
@@ -216,7 +252,7 @@ class GameTouchModeManager @Inject constructor(
      * or orientation arrives while game mode is on.
      */
     fun applyUserSettings() {
-        worker.post { applyUserSettingsSync() }
+        post { applyUserSettingsSync() }
     }
 
     private fun applyUserSettingsSync() {
@@ -225,7 +261,9 @@ class GameTouchModeManager @Inject constructor(
         val rate = ScanRateOption.fromHz(touchSettings.scanRateHz(pkg)).hz
         val damping = touchSettings.thpDamping(pkg)
         val profile = thpProfile(pkg)
+        val boosted = superReport(pkg)
         val edge = touchSettings.edgeFilter(pkg)
+        val grip = touchSettings.gripSuppression(pkg)
         val fast = !touchSettings.stable(pkg)
         val up = touchSettings.upThreshold(pkg)
         val tol = touchSettings.tolerance(pkg)
@@ -234,10 +272,11 @@ class GameTouchModeManager @Inject constructor(
         val expert = touchSettings.expertMode(pkg)
         postToMain {
             targetScanRateHz.intValue = rate
-            superReportEnabled.value = rate >= 480
+            superReportEnabled.value = boosted
             thpDamping.intValue = damping
             thpDspProfile.value = profile
             edgeFilterLevel.intValue = edge
+            gripSuppressionLevel.intValue = grip
             fastResponse.value = fast
             upThresholdLevel.intValue = up
             toleranceLevel.intValue = tol
@@ -245,6 +284,8 @@ class GameTouchModeManager @Inject constructor(
             tapStabilityLevel.intValue = tap
             expertModePreset.intValue = expert
         }
+        if (!halSuperReport) pushBump(boosted)
+        applyKernelProfile()
         if (!isAvailable) {
             refreshTransportSync()
             return
@@ -259,18 +300,6 @@ class GameTouchModeManager @Inject constructor(
         pushAimSensitivity(aim)
         pushTapStability(tap)
         pushResponse(fast)
-        pushGamespaceProfile(
-            rate = rate,
-            damping = damping,
-            profile = profile,
-            expert = expert,
-            up = up,
-            tol = tol,
-            aim = aim,
-            tap = tap,
-            edge = edge,
-            fast = fast,
-        )
         refreshReportRateSync(rate)
     }
 
@@ -286,7 +315,12 @@ class GameTouchModeManager @Inject constructor(
     // Super report & Scan rate / OSS THP interpolation
     // ──────────────────────────────────────────────────────────────────
 
-    fun superReport(pkg: String): Boolean = touchSettings.scanRateHz(pkg) >= 480
+    /**
+     * The HAL's super report follows the stored scan rate, boosted by default. The bump node is
+     * the ROM's own switch too, so Pentas sets it only for a game the user turned it on for.
+     */
+    fun superReport(pkg: String): Boolean =
+        if (halSuperReport) touchSettings.scanRateHz(pkg) >= 480 else touchSettings.superReportChosen(pkg)
 
     /** Quick-toggle entry point — applies to whichever game is in session. */
     fun toggleSuperReport(enabled: Boolean) {
@@ -307,6 +341,15 @@ class GameTouchModeManager @Inject constructor(
         setScanRateHz(pkg, nextRate)
     }
 
+    /**
+     * The bump node can't be read back, so the ledger tracks it: "1" only while a game the user
+     * turned it on for is in session, and "0" only to undo Pentas's own "1".
+     */
+    private fun pushBump(enabled: Boolean) {
+        if (!bumpWritable) return
+        ledger.edit { if (enabled) hold(BUMP, "1", session = true, orig = "0") else release(BUMP) }
+    }
+
     fun scanRateHz(pkg: String): Int = ScanRateOption.fromHz(touchSettings.scanRateHz(pkg)).hz
 
     fun setScanRateHz(pkg: String, hz: Int) {
@@ -316,13 +359,13 @@ class GameTouchModeManager @Inject constructor(
             targetScanRateHz.intValue = normalized
             superReportEnabled.value = normalized >= 480
         }
-        worker.post {
+        post {
             touchSettings.setScanRateHz(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
+            if (!halSuperReport) pushBump(normalized >= 480)
             if (isAvailable) {
                 val damping = touchSettings.thpDamping(pkg)
                 pushScanRate(normalized, damping)
-                pushGamespaceProfile(pkg, rateOverride = normalized, dampingOverride = damping)
                 val active = refreshReportRateSync(normalized)
                 Log.i(TAG, "Scan rate set to ${normalized}Hz for $pkg -> active ${active}Hz")
             }
@@ -337,12 +380,11 @@ class GameTouchModeManager @Inject constructor(
         if (activeForPkg) {
             thpDamping.intValue = normalized
         }
-        worker.post {
+        post {
             touchSettings.setThpDamping(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
             if (isAvailable && supportsOssThpInterpolation) {
                 client.setTouchMode(XiaomiTouchFeatureClient.MODE_YASVARA_THP_DAMPING, normalized)
-                pushGamespaceProfile(pkg, dampingOverride = normalized)
             }
         }
     }
@@ -355,13 +397,10 @@ class GameTouchModeManager @Inject constructor(
         if (activeForPkg) {
             thpDspProfile.value = profile
         }
-        worker.post {
+        post {
             touchSettings.setThpProfile(pkg, profile.propValue)
             if (pkg != currentPackage || !isSessionActive) return@post
             pushThpProfile(profile)
-            if (isAvailable) {
-                pushGamespaceProfile(pkg, profileOverride = profile)
-            }
             refreshTransportSync()
         }
     }
@@ -375,14 +414,11 @@ class GameTouchModeManager @Inject constructor(
     /** Applies a live OSS THP DSP profile from Touch Lab off the UI thread. */
     fun applyLabThpProfile(profile: ThpDspProfile, pkg: String? = null) {
         postToMain { thpDspProfile.value = profile }
-        worker.post {
+        post {
             if (pkg != null) {
                 touchSettings.setThpProfile(pkg, profile.propValue)
             }
             pushThpProfile(profile)
-            if (pkg != null && pkg == currentPackage && isSessionActive) {
-                pushGamespaceProfile(pkg, profileOverride = profile)
-            }
             refreshTransportSync()
             Log.i(TAG, "Touch Lab DSP profile set to ${profile.propValue}")
         }
@@ -390,7 +426,7 @@ class GameTouchModeManager @Inject constructor(
 
     /** Reads `vendor.thp.transport` on [workerThread] into [activeTransport]. */
     fun refreshTransport() {
-        worker.post { refreshTransportSync() }
+        post { refreshTransportSync() }
     }
 
     private fun refreshTransportSync(): String {
@@ -461,7 +497,7 @@ class GameTouchModeManager @Inject constructor(
             targetScanRateHz.intValue = normalized
             superReportEnabled.value = normalized >= 480
         }
-        worker.post {
+        post {
             if (pkg != null) {
                 touchSettings.setScanRateHz(pkg, normalized)
             }
@@ -469,9 +505,6 @@ class GameTouchModeManager @Inject constructor(
             val damping = pkg?.let { touchSettings.thpDamping(it) } ?: thpDamping.intValue
             client.setTouchMode(XiaomiTouchFeatureClient.MODE_GAME_MODE, 1)
             pushScanRate(normalized, damping)
-            if (pkg != null && pkg == currentPackage && isSessionActive) {
-                pushGamespaceProfile(pkg, rateOverride = normalized, dampingOverride = damping)
-            }
             val active = refreshReportRateSync(normalized)
             Log.i(TAG, "Touch Lab scan rate set to ${normalized}Hz -> active ${active}Hz")
         }
@@ -482,7 +515,7 @@ class GameTouchModeManager @Inject constructor(
      * re-applies the active game session if one is running, otherwise returns to normal mode.
      */
     fun releaseLabOverride() {
-        worker.post {
+        post {
             if (isSessionActive) {
                 applyUserSettingsSync()
                 return@post
@@ -494,7 +527,6 @@ class GameTouchModeManager @Inject constructor(
             client.setTouchMode(XiaomiTouchFeatureClient.MODE_THP_HIGH_REPORT_RATE, 0)
             client.setTouchMode(XiaomiTouchFeatureClient.MODE_SUPER_REPORT_RATE, 0)
             client.setTouchMode(XiaomiTouchFeatureClient.MODE_GAME_MODE, 0)
-            client.writeGamespaceTouchProfile("0 0 0")
             postToMain {
                 superReportEnabled.value = false
                 ossThpFallbackActive.value = false
@@ -507,7 +539,7 @@ class GameTouchModeManager @Inject constructor(
 
     /** Publish the panel's real scan rate asynchronously off the main thread. */
     fun refreshReportRate() {
-        worker.post { refreshReportRateSync() }
+        post { refreshReportRateSync() }
     }
 
     private fun refreshReportRateSync(expectedTargetHz: Int = targetScanRateHz.intValue): Int {
@@ -542,12 +574,11 @@ class GameTouchModeManager @Inject constructor(
         if (pkg == currentPackage && isSessionActive) {
             fastResponse.value = fast
         }
-        worker.post {
+        post {
             touchSettings.setStable(pkg, stable)
             if (pkg != currentPackage || !isSessionActive) return@post
             if (isAvailable) {
                 pushResponse(fast)
-                pushGamespaceProfile(pkg, fastOverride = fast)
             }
         }
     }
@@ -568,17 +599,49 @@ class GameTouchModeManager @Inject constructor(
         if (pkg == currentPackage && isSessionActive) {
             edgeFilterLevel.intValue = normalized
         }
-        worker.post {
+        post {
             touchSettings.setEdgeFilter(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
-            if (isAvailable) {
-                pushEdgeFilter(normalized)
-                pushGamespaceProfile(pkg, edgeOverride = normalized)
-            }
+            if (isAvailable) pushEdgeFilter(normalized)
+            applyKernelProfile()
         }
     }
 
-    private fun pushEdgeFilter(level: Int) {
+    fun gripSuppression(pkg: String): Int = touchSettings.gripSuppression(pkg)
+
+    fun setGripSuppression(pkg: String, level: Int) {
+        val normalized = level.coerceIn(EDGE_OFF, EDGE_HIGH)
+        if (pkg == currentPackage && isSessionActive) gripSuppressionLevel.intValue = normalized
+        post {
+            touchSettings.setGripSuppression(pkg, normalized)
+            if (pkg == currentPackage && isSessionActive) applyKernelProfile()
+        }
+    }
+
+    /** Keeps the kernel filter's grip edges on the long sides the game is held by. */
+    fun onConfigurationChanged() = post { if (isSessionActive) applyKernelProfile() }
+
+    private fun applyKernelProfile() {
+        val pkg = currentPackage ?: return
+        if (!supportsKernelFilter) return
+        val profile = KernelTouchFilterClient.Profile(
+            edgeFilter = touchSettings.edgeFilter(pkg),
+            gripSuppression = touchSettings.gripSuppression(pkg),
+            orientation = kernelOrientation(),
+        )
+        if (!KernelTouchFilterClient.apply(profile)) Log.w(TAG, "Kernel touch filter refused $profile")
+    }
+
+    private fun kernelOrientation(): Int =
+        if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            KernelTouchFilterClient.ORIENTATION_LANDSCAPE
+        } else {
+            KernelTouchFilterClient.ORIENTATION_PORTRAIT
+        }
+
+    /** The HAL's game edge zones stay off where the kernel filter does edge rejection. */
+    private fun pushEdgeFilter(requested: Int) {
+        val level = if (supportsKernelFilter) EDGE_OFF else requested
         client.setTouchMode(XiaomiTouchFeatureClient.MODE_TUNE_EDGE_FILTER, level)
         client.setTouchMode(XiaomiTouchFeatureClient.MODE_THP_FINE_EDGE_FILTER, level)
     }
@@ -594,12 +657,11 @@ class GameTouchModeManager @Inject constructor(
         if (pkg == currentPackage && isSessionActive) {
             upThresholdLevel.intValue = normalized
         }
-        worker.post {
+        post {
             touchSettings.setUpThreshold(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
             if (isAvailable) {
                 pushUpThreshold(normalized)
-                pushGamespaceProfile(pkg, upOverride = normalized)
             }
         }
     }
@@ -616,12 +678,11 @@ class GameTouchModeManager @Inject constructor(
         if (pkg == currentPackage && isSessionActive) {
             toleranceLevel.intValue = normalized
         }
-        worker.post {
+        post {
             touchSettings.setTolerance(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
             if (isAvailable) {
                 pushTolerance(normalized)
-                pushGamespaceProfile(pkg, tolOverride = normalized)
             }
         }
     }
@@ -638,12 +699,11 @@ class GameTouchModeManager @Inject constructor(
         if (pkg == currentPackage && isSessionActive) {
             aimSensitivityLevel.intValue = normalized
         }
-        worker.post {
+        post {
             touchSettings.setAimSensitivity(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
             if (isAvailable) {
                 pushAimSensitivity(normalized)
-                pushGamespaceProfile(pkg, aimOverride = normalized)
             }
         }
     }
@@ -660,12 +720,11 @@ class GameTouchModeManager @Inject constructor(
         if (pkg == currentPackage && isSessionActive) {
             tapStabilityLevel.intValue = normalized
         }
-        worker.post {
+        post {
             touchSettings.setTapStability(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
             if (isAvailable) {
                 pushTapStability(normalized)
-                pushGamespaceProfile(pkg, tapOverride = normalized)
             }
         }
     }
@@ -682,12 +741,11 @@ class GameTouchModeManager @Inject constructor(
         if (pkg == currentPackage && isSessionActive) {
             expertModePreset.intValue = normalized
         }
-        worker.post {
+        post {
             touchSettings.setExpertMode(pkg, normalized)
             if (pkg != currentPackage || !isSessionActive) return@post
             if (isAvailable) {
                 pushExpertPreset(normalized)
-                pushGamespaceProfile(pkg, expertOverride = normalized)
             }
         }
     }
@@ -706,7 +764,7 @@ class GameTouchModeManager @Inject constructor(
             aimSensitivityLevel.intValue = def
             tapStabilityLevel.intValue = def
         }
-        worker.post {
+        post {
             touchSettings.setExpertMode(pkg, EXPERT_CLASSIC)
             touchSettings.setUpThreshold(pkg, def)
             touchSettings.setTolerance(pkg, def)
@@ -719,14 +777,6 @@ class GameTouchModeManager @Inject constructor(
                 pushTolerance(def)
                 pushAimSensitivity(def)
                 pushTapStability(def)
-                pushGamespaceProfile(
-                    pkg,
-                    expertOverride = EXPERT_CLASSIC,
-                    upOverride = def,
-                    tolOverride = def,
-                    aimOverride = def,
-                    tapOverride = def,
-                )
             }
         }
     }
@@ -739,49 +789,4 @@ class GameTouchModeManager @Inject constructor(
 
     fun queryModeWhitelist(vararg modeIds: Int): String? =
         client.getModeWhitelist(*modeIds)
-
-    private fun pushGamespaceProfile(
-        pkg: String,
-        rateOverride: Int? = null,
-        dampingOverride: Int? = null,
-        profileOverride: ThpDspProfile? = null,
-        expertOverride: Int? = null,
-        upOverride: Int? = null,
-        tolOverride: Int? = null,
-        aimOverride: Int? = null,
-        tapOverride: Int? = null,
-        edgeOverride: Int? = null,
-        fastOverride: Boolean? = null,
-    ) {
-        pushGamespaceProfile(
-            rate = rateOverride ?: ScanRateOption.fromHz(touchSettings.scanRateHz(pkg)).hz,
-            damping = dampingOverride ?: touchSettings.thpDamping(pkg),
-            profile = profileOverride ?: thpProfile(pkg),
-            expert = expertOverride ?: touchSettings.expertMode(pkg),
-            up = upOverride ?: touchSettings.upThreshold(pkg),
-            tol = tolOverride ?: touchSettings.tolerance(pkg),
-            aim = aimOverride ?: touchSettings.aimSensitivity(pkg),
-            tap = tapOverride ?: touchSettings.tapStability(pkg),
-            edge = edgeOverride ?: touchSettings.edgeFilter(pkg),
-            fast = fastOverride ?: !touchSettings.stable(pkg),
-        )
-    }
-
-    private fun pushGamespaceProfile(
-        rate: Int,
-        damping: Int,
-        profile: ThpDspProfile,
-        expert: Int,
-        up: Int,
-        tol: Int,
-        aim: Int,
-        tap: Int,
-        edge: Int,
-        fast: Boolean,
-    ) {
-        // Kernel ABI (`xiaomi_touch_sys.c`): "<edge_filter> <grip_suppression> <orientation>" (0..3).
-        val level = edge.coerceIn(EDGE_OFF, EDGE_HIGH)
-        val orientation = client.lastPanelOrientation.coerceIn(0, 3)
-        client.writeGamespaceTouchProfile("$level $level $orientation")
-    }
 }

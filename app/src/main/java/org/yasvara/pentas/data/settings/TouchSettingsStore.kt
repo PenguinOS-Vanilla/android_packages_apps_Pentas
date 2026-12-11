@@ -19,6 +19,7 @@ class TouchSettingsStore @Inject constructor(private val io: SettingsIO) {
         const val KEY_TOUCH_SUPER_REPORT = "pentas_touch_super_report"
         const val KEY_TOUCH_EDGE_FILTER_V2 = "pentas_touch_edge_filter"
         const val KEY_TOUCH_STABLE = "pentas_touch_stable"
+        const val KEY_TOUCH_GRIP_SUPPRESSION = "pentas_touch_grip_suppression"
         const val KEY_TOUCH_SCAN_RATE = "pentas_touch_scan_rate"
         const val KEY_TOUCH_THP_DAMPING = "pentas_touch_thp_damping"
         const val KEY_TOUCH_THP_PROFILE = "pentas_touch_thp_profile"
@@ -41,6 +42,9 @@ class TouchSettingsStore @Inject constructor(private val io: SettingsIO) {
     }
 
     fun superReport(pkg: String) = io.getPerAppBoolean(KEY_TOUCH_SUPER_REPORT, pkg, true)
+
+    /** Super report only where the user turned it on, for backends that must not default to on. */
+    fun superReportChosen(pkg: String) = io.getPerAppBoolean(KEY_TOUCH_SUPER_REPORT, pkg, false)
     fun setSuperReport(pkg: String, v: Boolean) = io.putPerApp(KEY_TOUCH_SUPER_REPORT, pkg, v)
 
     /** Target scan / interpolation rate in Hz. Falls back to legacy [superReport] when unset. */
@@ -76,6 +80,12 @@ class TouchSettingsStore @Inject constructor(private val io: SettingsIO) {
 
     fun setEdgeFilter(pkg: String, level: Int) =
         io.putPerApp(KEY_TOUCH_EDGE_FILTER_V2, pkg, level.coerceIn(0, 3))
+
+    fun gripSuppression(pkg: String) =
+        io.getPerAppInt(KEY_TOUCH_GRIP_SUPPRESSION, pkg, 0).coerceIn(0, 3)
+
+    fun setGripSuppression(pkg: String, level: Int) =
+        io.putPerApp(KEY_TOUCH_GRIP_SUPPRESSION, pkg, level.coerceIn(0, 3))
 
     fun upThreshold(pkg: String): Int =
         io.getPerAppInt(KEY_TOUCH_UP_THRESHOLD, pkg, DEFAULT_TUNE_LEVEL)
@@ -116,6 +126,7 @@ class TouchSettingsStore @Inject constructor(private val io: SettingsIO) {
         KEY_TOUCH_SUPER_REPORT,
         KEY_TOUCH_EDGE_FILTER_V2,
         KEY_TOUCH_STABLE,
+        KEY_TOUCH_GRIP_SUPPRESSION,
         KEY_TOUCH_SCAN_RATE,
         KEY_TOUCH_THP_DAMPING,
         KEY_TOUCH_THP_PROFILE,

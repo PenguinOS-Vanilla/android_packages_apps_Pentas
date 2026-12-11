@@ -66,6 +66,12 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
             override fun write(c: Context, value: String) = KernelNodeIO.write(path, value)
         }
 
+        /** A node that can't be read back; see [LedgerBook.Io.isWriteOnly]. */
+        class WriteOnlyNode(val path: String) : Target("wnode:$path", outlivesBoot = false) {
+            override fun read(c: Context): String? = null
+            override fun write(c: Context, value: String) = KernelNodeIO.write(path, value)
+        }
+
         class SecureSetting(val key: String, override val fallback: String?) :
             Target("secure:$key", outlivesBoot = true) {
             override fun read(c: Context): String? =
@@ -198,6 +204,7 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
         companion object {
             internal fun of(id: String): Target? = when {
                 id.startsWith("node:") -> Node(id.removePrefix("node:"))
+                id.startsWith("wnode:") -> WriteOnlyNode(id.removePrefix("wnode:"))
                 id.startsWith("secure:") -> SecureSetting(id.removePrefix("secure:"), null)
                 id.startsWith("system:") -> SystemSetting(id.removePrefix("system:"), null)
                 id.startsWith("global:") -> GlobalSetting(id.removePrefix("global:"), null)
@@ -244,6 +251,8 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
             val target = Target.of(id) ?: return null
             return runCatching { target.read(app) }.getOrNull() ?: target.fallback
         }
+
+        override fun isWriteOnly(id: String) = Target.of(id) is Target.WriteOnlyNode
 
         override fun write(id: String, value: String): Boolean {
             val target = Target.of(id) ?: return false
