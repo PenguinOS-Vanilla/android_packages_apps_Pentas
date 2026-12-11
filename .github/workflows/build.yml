@@ -2,7 +2,7 @@ name: Build Pentas
 
 on:
   push:
-    branches: [yasvara-17.0, main]
+    branches: [yasvara-17.0, main, celerity, celerity-penguin]
   pull_request:
   workflow_dispatch:
 
@@ -21,6 +21,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y zstd
 
       - uses: gradle/actions/setup-gradle@v4
+
+      # Gradle compiles against Yasvara's framework stubs, so a green run doesn't prove a
+      # ROM build. KelirCodecTest fails upstream; report the tests without failing the job.
+      - name: Unit tests
+        continue-on-error: true
+        run: ./gradlew testDebugUnitTest -Pyasvara.sdk.standalone=true --continue
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pentas-test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
 
       - name: Assemble Release APK
         run: ./gradlew assembleRelease -Pyasvara.sdk.standalone=true --stacktrace
