@@ -77,6 +77,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import android.content.Context
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import org.yasvara.pentas.ui.kit.Kit
+import org.yasvara.pentas.ui.kit.Sym
 
 private fun factor(f: Float): String =
     if (abs(f - 1f) < 0.001f) "1.0" else "%.2f".format(f).trimEnd('0').trimEnd('.').let { if ('.' in it) it else "$it.0" }
@@ -264,28 +275,77 @@ fun GameClocks(pkg: String) {
     val perf = rememberTuning().perf()
     var scope by remember(pkg) { mutableIntStateOf(perf.clockScope(pkg)) }
     var profile by remember(pkg) { mutableStateOf(perf.loadProfile(pkg) ?: PerfTuner.PerfProfile()) }
+    var pendingScope by remember(pkg) { mutableIntStateOf(scope) }
+    var confirmScope by remember(pkg) { mutableStateOf(false) }
+    var tuningAvailable by remember(perf) { mutableStateOf(false) }
     val (perfHelpActive, onPerfHelp) = rememberPreviewHelp(
         TunerPreviewSpec.Perf(globalScope = scope == PerfTuner.ClockScope.GLOBAL),
     )
-    Block(padding = 10.dp) {
+    // Choosing a scope only matters where Pentas can set some clock at all.
+    if (tuningAvailable) Block(padding = 10.dp) {
         SettingRow("Clock scope", tag = { LiveTag() }, helpActive = perfHelpActive, onHelp = onPerfHelp)
         Segmented(
             listOf("This game" to PerfTuner.ClockScope.PER_APP, "Global" to PerfTuner.ClockScope.GLOBAL),
-            selected = scope, onSelect = { scope = it; perf.setClockScope(pkg, it) },
+            selected = scope, onSelect = {
+                if (scope != it) {
+                    pendingScope = it
+                    confirmScope = true
+                }
+            },
         )
     }
+    if (confirmScope && tuningAvailable) ClockWarningCard(
+        title = if (pendingScope == PerfTuner.ClockScope.GLOBAL) "Use global clocks for this game?" else "Use this game's clocks?",
+        message = if (pendingScope == PerfTuner.ClockScope.GLOBAL) {
+            "This game will follow global CPU and GPU limits. Thermal control may adjust clocks dynamically during gameplay."
+        } else {
+            "This game will use custom clock limits instead of the global baseline. Custom frequencies may affect battery life, thermals, or frame pacing."
+        },
+        confirmLabel = if (pendingScope == PerfTuner.ClockScope.GLOBAL) "Use global" else "Use game limits",
+        onConfirm = {
+            scope = pendingScope
+            perf.setClockScope(pkg, pendingScope)
+            confirmScope = false
+        },
+        onDismiss = { confirmScope = false },
+    )
     val global = scope == PerfTuner.ClockScope.GLOBAL
     ClockEditor(
         perf, if (global) perf.loadGlobalProfile() else profile, editable = !global,
+        warningKey = pkg,
+        onAvailabilityChanged = { tuningAvailable = it },
         onCommit = { profile = it; perf.saveProfileFor(pkg, it) },
     )
 }
 
-/** Min/max clock per CPU cluster and GPU, snapped to the kernel tables. */
+/**
+ * Min/max clock per CPU cluster and GPU, snapped to the kernel tables.
+ *
+ * Manual tuning sits behind a switch with a one-time warning per [warningKey], and the first
+ * limit applied asks for confirmation. A saved custom profile is still applied in game, so it
+ * counts as enabled even if it predates the switch. Going back to stock never asks.
+ */
 @Composable
-fun ClockEditor(perf: PerfTuner, profile: PerfTuner.PerfProfile, editable: Boolean = true, onCommit: (PerfTuner.PerfProfile) -> Unit) {
+fun ClockEditor(
+    perf: PerfTuner,
+    profile: PerfTuner.PerfProfile,
+    editable: Boolean = true,
+    warningKey: Any = "global",
+    onAvailabilityChanged: (Boolean) -> Unit = {},
+    onCommit: (PerfTuner.PerfProfile) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
+    val context = LocalContext.current
+    val perfPrefs = remember(context) { context.getSharedPreferences("perf_tuner_ui", Context.MODE_PRIVATE) }
+    val scopeKey = warningKey.toString()
+    var tuningEnabled by remember(scopeKey, profile) {
+        mutableStateOf(perfPrefs.getBoolean("manual_tuning_$scopeKey", false) || !profile.isDefault)
+    }
+    var showEnableCaution by remember { mutableStateOf(false) }
+    var draftProfile by remember(profile) { mutableStateOf(profile) }
+    var showClockConfirmation by remember { mutableStateOf(false) }
+    var clockWarningAcknowledged by remember(warningKey) { mutableStateOf(false) }
     var live by remember { mutableStateOf(emptyMap<Int, Long>()) }
     var gpuCap by remember { mutableLongStateOf(0L) }
     // Write access changes only with the ROM or SELinux policy: probe on entry and on resume,
@@ -301,6 +361,19 @@ fun ClockEditor(perf: PerfTuner, profile: PerfTuner.PerfProfile, editable: Boole
         writableCpu = cpu
         writableGpu = gpu
     }
+    val gpu = perf.gpuInfo
+    val cpuRanges = perf.cpuClusters.filter { it.availableKhz.size > 1 }
+    val hasGpuRange = gpu.availableHz.size > 1
+    val tuningAvailable = writableCpu?.let { w -> cpuRanges.any { w[it.policyIndex] == true } } == true ||
+        (hasGpuRange && writableGpu == true)
+    LaunchedEffect(tuningAvailable) {
+        if (!tuningAvailable) {
+            draftProfile = profile
+            showClockConfirmation = false
+            showEnableCaution = false
+        }
+        onAvailabilityChanged(tuningAvailable)
+    }
     LaunchedEffect(Unit) {
         while (true) {
             val (cpuLive, gpuLive) = withContext(Dispatchers.IO) {
@@ -311,43 +384,165 @@ fun ClockEditor(perf: PerfTuner, profile: PerfTuner.PerfProfile, editable: Boole
             delay(1500)
         }
     }
-    Block(padding = 10.dp) {
-        perf.cpuClusters.filter { it.availableKhz.size > 1 }.forEach { c ->
-            val t = profile.clusters[c.policyIndex] ?: PerfTuner.ClusterTuning()
+
+    fun applyClockChange(updated: PerfTuner.PerfProfile) {
+        draftProfile = updated
+        if (!clockWarningAcknowledged) showClockConfirmation = true else onCommit(updated)
+    }
+
+    // Going back to stock needs no warning, and must not be left half done by a Cancel.
+    fun disableTuning() {
+        tuningEnabled = false
+        perfPrefs.edit().putBoolean("manual_tuning_$scopeKey", false).apply()
+        draftProfile = PerfTuner.PerfProfile()
+        showClockConfirmation = false
+        onCommit(PerfTuner.PerfProfile())
+    }
+
+    if (tuningAvailable && editable) {
+        Block(padding = 10.dp) {
+            SwitchRow(
+                "Manual clock tuning",
+                tuningEnabled,
+                onChange = { enable -> if (enable) showEnableCaution = true else disableTuning() },
+                tag = { if (tuningEnabled) Tag("Active", warn = true) else Tag("Default (Safe)") },
+            )
+        }
+        Text(
+            if (tuningEnabled) {
+                "Caution: Manual tuning active. If you encounter thermal throttling, battery drain, or stutters, toggle off to revert to stock defaults."
+            } else {
+                "Hardware frequencies are managed automatically by the kernel. Enable above to configure manual clock boundaries at your own risk."
+            },
+            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = label(11.sp),
+            color = if (tuningEnabled) cs.error else cs.onSurfaceVariant,
+        )
+    }
+    val canEdit = editable && tuningEnabled
+    if (cpuRanges.isNotEmpty()) Block(padding = 10.dp) {
+        cpuRanges.forEach { c ->
+            val t = draftProfile.clusters[c.policyIndex] ?: PerfTuner.ClusterTuning()
             ClockRange(
                 c.name, c.availableKhz, t.minKhz ?: c.hwMinKhz, t.maxKhz ?: c.hwMaxKhz, live[c.policyIndex] ?: 0L,
-                editable, writableCpu?.get(c.policyIndex), format = { "%.2f".format(it / 1e6) }, unit = "GHz",
+                canEdit, writableCpu?.get(c.policyIndex), format = { "%.2f".format(it / 1e6) }, unit = "GHz",
             ) { lo, hi ->
                 val tuned = t.copy(minKhz = lo.takeIf { it != c.hwMinKhz }, maxKhz = hi.takeIf { it != c.hwMaxKhz })
-                onCommit(profile.copy(clusters = profile.clusters + (c.policyIndex to tuned)))
+                applyClockChange(draftProfile.copy(clusters = draftProfile.clusters + (c.policyIndex to tuned)))
             }
         }
     }
-    val gpu = perf.gpuInfo
-    if (gpu.availableHz.size > 1) Block(padding = 10.dp) {
+    if (hasGpuRange) Block(padding = 10.dp) {
         ClockRange(
-            "GPU", gpu.availableHz, profile.gpuMinHz ?: gpu.hwMinHz, profile.gpuMaxHz ?: gpu.hwMaxHz, gpuCap,
-            editable, writableGpu, format = { "${it / 1_000_000}" }, unit = "MHz",
+            "GPU", gpu.availableHz, draftProfile.gpuMinHz ?: gpu.hwMinHz, draftProfile.gpuMaxHz ?: gpu.hwMaxHz, gpuCap,
+            canEdit, writableGpu, format = { "${it / 1_000_000}" }, unit = "MHz",
         ) { lo, hi ->
-            onCommit(profile.copy(gpuMinHz = lo.takeIf { it != gpu.hwMinHz }, gpuMaxHz = hi.takeIf { it != gpu.hwMaxHz }))
+            applyClockChange(draftProfile.copy(
+                gpuMinHz = lo.takeIf { it != gpu.hwMinHz },
+                gpuMaxHz = hi.takeIf { it != gpu.hwMaxHz },
+            ))
         }
     }
-    val readOnly = writableCpu?.let { w -> perf.cpuClusters.any { it.availableKhz.size > 1 && w[it.policyIndex] == false } } == true ||
-        (gpu.availableHz.size > 1 && writableGpu == false)
+    val readOnly = writableCpu?.let { w -> cpuRanges.any { w[it.policyIndex] == false } } == true ||
+        (hasGpuRange && writableGpu == false)
     if (readOnly) Text(
         "This kernel doesn't let Pentas set some of these clocks. They show the live limit instead.",
         Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         style = label(11.sp),
         color = cs.onSurfaceVariant,
     )
-    if (editable && !profile.isDefault) Text(
-        "Reset to stock",
+    if (editable && tuningAvailable && (!draftProfile.isDefault || tuningEnabled)) Text(
+        "Reset to stock and disable",
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
             haptics.play(HapticToken.WarningAlert)
-            onCommit(PerfTuner.PerfProfile())
+            disableTuning()
         }.padding(8.dp),
         style = label(12.sp, 600), color = cs.error,
     )
+    if (showEnableCaution && tuningAvailable) ClockWarningCard(
+        title = "Caution: Performance Tuning",
+        message = "Manual CPU and GPU clock control is intended for advanced users only.\n\nAltering frequency limits beyond stock configurations can cause thermal throttling, rapid battery drain, app crashes, or unexpected reboots.\n\nProceed at your own risk. You can disable this toggle at any time to immediately restore stock hardware scaling.",
+        confirmLabel = "Enable at own risk",
+        onConfirm = {
+            tuningEnabled = true
+            perfPrefs.edit().putBoolean("manual_tuning_$scopeKey", true).apply()
+            clockWarningAcknowledged = true
+            showEnableCaution = false
+        },
+        onDismiss = { showEnableCaution = false },
+    )
+    if (showClockConfirmation && tuningAvailable) ClockWarningCard(
+        title = "Apply clock limits?",
+        message = "Custom frequency limits can increase temperature and power draw or reduce stability. Default clocks are recommended for optimal efficiency.",
+        confirmLabel = "Apply limits",
+        onConfirm = {
+            clockWarningAcknowledged = true
+            showClockConfirmation = false
+            onCommit(draftProfile)
+        },
+        onDismiss = {
+            draftProfile = profile
+            showClockConfirmation = false
+        },
+    )
+}
+
+/** An inline confirmation: a caution (error tint) when [title] says so, otherwise a plain question. */
+@Composable
+internal fun ClockWarningCard(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptics = LocalPentasHaptics.current
+    val isCaution = title.contains("Caution", ignoreCase = true)
+    Block(
+        modifier = Modifier.border(
+            1.dp,
+            if (isCaution) cs.error.copy(alpha = 0.5f) else cs.primary.copy(alpha = 0.35f),
+            RoundedCornerShape(Kit.Card),
+        ),
+        color = cs.surfaceContainerHigh,
+        padding = 14.dp,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+                imageVector = if (isCaution) Sym.Info else Sym.Speed,
+                contentDescription = null,
+                tint = if (isCaution) cs.error else cs.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(title, style = label(15.sp, 650), color = if (isCaution) cs.error else cs.onSurface)
+        }
+        Text(message, style = label(12.5.sp), color = cs.onSurfaceVariant, lineHeight = 18.sp)
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = { haptics.play(HapticToken.ChipSelect); onDismiss() },
+                colors = ButtonDefaults.textButtonColors(contentColor = cs.onSurfaceVariant),
+            ) {
+                Text("Cancel", style = label(13.sp, 600))
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = { haptics.play(HapticToken.WarningAlert); onConfirm() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isCaution) cs.error else cs.primary,
+                    contentColor = if (isCaution) cs.onError else cs.onPrimary,
+                ),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(confirmLabel, style = label(13.sp, 600))
+            }
+        }
+    }
 }
 
 /** One clock domain: floor and ceiling over [table]; a tag shows a lower live ceiling. */
@@ -372,8 +567,10 @@ private fun ClockRange(
             tag = { Tag(if (accessGranted == null) "Checking" else "Read-only") })
         return
     }
-    var lo by remember(name, min) { mutableIntStateOf(table.indexOfNearest(min)) }
-    var hi by remember(name, max) { mutableIntStateOf(table.indexOfNearest(max)) }
+    // Saved bounds may be crossed or outside today's table; order and clamp them.
+    val initial = remember(name, min, max, table) { clockRangeIndices(table, min, max) }
+    var lo by remember(name, min, max, table) { mutableIntStateOf(initial.first) }
+    var hi by remember(name, min, max, table) { mutableIntStateOf(initial.second) }
     val ceiling = liveCap.takeIf { it in 1 until table[hi] }
     SettingRow(name, value = "${format(table[lo])} – ${format(table[hi])} $unit",
         tag = ceiling?.let { { Tag(format(it), warn = true) } })
