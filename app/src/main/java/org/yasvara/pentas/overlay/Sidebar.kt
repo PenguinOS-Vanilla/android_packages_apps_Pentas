@@ -66,6 +66,7 @@ import org.yasvara.pentas.ui.kit.PentasHaptics
 import org.yasvara.pentas.ui.tuning.KelirCompare
 import org.yasvara.pentas.ui.tuning.LocalTunerPreview
 import org.yasvara.pentas.overlay.capture.HideFromCapture
+import org.yasvara.pentas.device.DeviceSupport
 import org.yasvara.pentas.device.Ledger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -266,8 +267,13 @@ class Sidebar @Inject constructor(
             }
             HandleQuickAction.NEXT_THERMAL -> {
                 val game = pkg ?: return
-                val cycle = listOf(ThermalProfiles.PROFILE_AUTO, ThermalProfiles.PROFILE_BATTERY_SAVER, 3, ThermalProfiles.PROFILE_PERFORMANCE)
-                val cur = overlay.perApp.thermalProfile(game)
+                val cycle = listOfNotNull(
+                    ThermalProfiles.PROFILE_AUTO,
+                    ThermalProfiles.PROFILE_BATTERY_SAVER.takeIf { DeviceSupport.powerSave },
+                    3,
+                    ThermalProfiles.PROFILE_PERFORMANCE,
+                )
+                val cur = ThermalProfiles.canonicalIndex(overlay.perApp.thermalProfile(game))
                 val next = cycle[(cycle.indexOf(cur) + 1).mod(cycle.size)]
                 overlay.perApp.setThermalProfile(game, next)
                 state.profile.intValue = next

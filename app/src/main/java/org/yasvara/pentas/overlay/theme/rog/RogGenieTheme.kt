@@ -103,6 +103,7 @@ import org.yasvara.pentas.ui.kit.Glyph
 import org.yasvara.pentas.ui.kit.Kit
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
+import org.yasvara.pentas.thermal.ThermalProfiles
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
@@ -308,7 +309,7 @@ class RogGenieTheme @Inject constructor() : GamebarTheme {
         val alpha = themePanelAlpha()
 
         val pkg = o.pkg
-        LaunchedEffect(pkg) { if (pkg != null) o.state.profile.intValue = o.perApp.thermalProfile(pkg) }
+        LaunchedEffect(pkg) { if (pkg != null) o.state.profile.intValue = ThermalProfiles.canonicalIndex(o.perApp.thermalProfile(pkg)) }
         val rogMode = currentRogMode(o.state.profile.intValue)
         val rawPal = ROG_PALETTES[rogMode.coerceIn(0, ROG_PALETTES.lastIndex)]
         val modeColor by animateColorAsState(themeAccent(rawPal.modeColor), label = "rogModeCol")

@@ -153,7 +153,9 @@ private fun loadOverview(context: Context, deps: SettingsDeps): Overview {
     val sessions = runCatching { deps.fpsStats().listSessions() }.getOrDefault(emptyList())
     val cr = context.contentResolver
     val thermal = ThermalProfiles.nameOf(
-        Settings.System.getIntForUser(cr, ThermalProfiles.KEY_THERMAL_PROFILE, 0, UserHandle.USER_CURRENT),
+        ThermalProfiles.canonicalIndex(
+            Settings.System.getIntForUser(cr, ThermalProfiles.KEY_THERMAL_PROFILE, 0, UserHandle.USER_CURRENT),
+        ),
         Settings.System.getStringForUser(cr, ThermalProfiles.KEY_CUSTOM_PROFILES, UserHandle.USER_CURRENT),
     )
     val activeChgId = Settings.System.getStringForUser(
