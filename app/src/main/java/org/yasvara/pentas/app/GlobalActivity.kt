@@ -76,6 +76,7 @@ import org.yasvara.pentas.ui.kit.num
 import org.yasvara.pentas.ui.theme.PentasTheme
 import org.yasvara.pentas.ui.tuning.ClockEditor
 import java.util.Locale
+import org.yasvara.pentas.device.DeviceProfiles
 import org.yasvara.pentas.device.DeviceSupport
 import org.yasvara.pentas.device.PlatformSupport
 
@@ -175,8 +176,12 @@ private fun Global(revision: Int, finish: () -> Unit) {
     LaunchedEffect(Unit) {
         while (true) {
             telemetry = withContext(Dispatchers.IO) {
-                val cpu = KernelNodeIO.readLong(ThermalNodes.CPU_TEMP)?.let { it / 1000f }
-                val gpu = KernelNodeIO.readLong(ThermalNodes.GPU_TEMP)?.let { it / 1000f }
+        // Zones by type, never by number: the numbering differs per device and kernel.
+        val profile = withContext(Dispatchers.IO) { DeviceProfiles.get(ctx) }
+        fun hottest(paths: List<String>) =
+            paths.mapNotNull { KernelNodeIO.readLong(it)?.takeIf { v -> v > 0L } }.maxOrNull()?.let { it / 1000f }
+                val cpu = hottest(profile.cpuTempPaths)
+                val gpu = hottest(profile.gpuTempPaths)
                 val chg = ChargeReadings.read()
                 GlobalTelemetry(
                     cpuC = cpu,

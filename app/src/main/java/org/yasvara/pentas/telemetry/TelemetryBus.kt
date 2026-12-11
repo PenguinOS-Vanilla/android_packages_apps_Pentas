@@ -357,9 +357,13 @@ class TelemetryBus @Inject constructor(
         val gpuHeat = if (gpuTripRef > 0f && gpuTemp > 0f) gpuTemp / gpuTripRef else 0f
 
         val gpu = profile.gpu
-        val gpuUsage = readGpuBusy(gpu?.busyPercentPath)
+        val gpuUsage = GpuTelemetry.readBusy(gpu?.busyPaths.orEmpty(), KernelNodeIO::read) ?: 0
         val gpuFreqMhz = readGpuFreqMhz(gpu)
-        val gpuScalingMax = gpu?.devfreqMaxPath?.let { KernelNodeIO.readLong(it) } ?: 0L
+        val gpuScalingMax = gpu?.devfreqMaxPath?.let { KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L } }
+            ?: gpu?.maxClockMhzPath?.let {
+                KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L }?.times(1_000_000L)
+            }
+            ?: 0L
         val gpuHwMax = gpuHwMaxHz(gpu)
         val gpuCeiling = gpuScalingMax in 1 until gpuHwMax - 1_000_000L
 
@@ -491,27 +495,11 @@ class TelemetryBus @Inject constructor(
         for (p in paths) { val t = readTempC(p); if (t > m) m = t }
         return m
     }
-    private fun readGpuBusy(path: String?): Int {
-        if (path == null) return 0
-        val t = KernelNodeIO.read(path)?.trim() ?: return 0
-        if (t.contains('%')) return t.substringBefore('%').trim().toIntOrNull()?.coerceIn(0, 100) ?: 0
-        val ps = t.split(WHITESPACE).filter { it.isNotEmpty() }
-        return if (ps.size >= 2) {
-            val b = ps[0].toLongOrNull() ?: 0L
-            val tot = ps[1].toLongOrNull() ?: 1L
-            ((b * 100) / tot.coerceAtLeast(1)).toInt().coerceIn(0, 100)
-        } else ps.firstOrNull()?.toIntOrNull()?.coerceIn(0, 100) ?: 0
-    }
     private fun readGpuFreqMhz(gpu: org.yasvara.pentas.device.GpuSpec?): Int {
         if (gpu == null) return 0
         for (p in gpu.curFreqPaths) {
             val raw = KernelNodeIO.readLong(p) ?: continue
-            if (raw <= 0) continue
-            return when {
-                raw > 1_000_000L -> (raw / 1_000_000L).toInt()
-                raw > 1_000L -> (raw / 1_000L).toInt()
-                else -> raw.toInt()
-            }
+            return GpuTelemetry.frequencyMhz(raw) ?: continue
         }
         return 0
     }
@@ -519,8 +507,14 @@ class TelemetryBus @Inject constructor(
     private fun gpuHwMaxHz(gpu: org.yasvara.pentas.device.GpuSpec?): Long {
         if (gpu == null) return 0L
         if (gpuHwMaxCache > 0) return gpuHwMaxCache
-        val list = gpu.availableFreqsPath?.let { KernelNodeIO.readLongList(it) }.orEmpty()
-        gpuHwMaxCache = list.maxOrNull() ?: 0L
+        val list = gpu.availableFreqsPath?.let { KernelNodeIO.readLongList(it) }
+            ?.filter { it > 0L }.orEmpty()
+        gpuHwMaxCache = list.maxOrNull()
+            ?: gpu.devfreqMaxPath?.let { KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L } }
+            ?: gpu.maxClockMhzPath?.let {
+                KernelNodeIO.readLong(it)?.takeIf { value -> value > 0L }?.times(1_000_000L)
+            }
+            ?: 0L
         return gpuHwMaxCache
     }
     private fun meminfoMap(): Map<String, Long> = runCatching {

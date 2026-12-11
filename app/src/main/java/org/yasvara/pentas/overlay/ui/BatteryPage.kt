@@ -51,6 +51,8 @@ import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
 import java.io.File
 import kotlin.math.abs
+import org.yasvara.pentas.device.DeviceProfile
+import org.yasvara.pentas.device.DeviceProfiles
 import org.yasvara.pentas.device.DeviceSupport
 
 private fun tnum(size: TextUnit, weight: Int = 600) =
@@ -61,7 +63,8 @@ private data class Pack(
     val currentUa: Long,
     val voltageUv: Long,
     val cellC: Float,
-    val boardC: Float,
+    val boardC: Float?,
+    val boardLabel: String?,
     val full: Long,
     val design: Long,
     val cycles: Int,
@@ -87,11 +90,11 @@ private fun uevent(dir: String): Map<String, String> = runCatching {
 /** The gauge reports "unsupported" as a large negative sentinel; reject out-of-band values. */
 private fun Map<String, String>.num(k: String, sane: LongRange) = this[k]?.trim()?.toLongOrNull()?.takeIf { it in sane }
 
-private fun readPack(cr: ContentResolver, hasBypass: Boolean): Pack {
+private fun readPack(cr: ContentResolver, profile: DeviceProfile): Pack {
     val b = uevent("battery")
     val u = uevent("usb")
     val usbOnline = u["ONLINE"]?.trim() == "1"
-    val state = if (hasBypass) {
+    val state = if (DeviceSupport.bypassCharging) {
         KernelNodeIO.read(ThermalNodes.BYPASS_STATE)?.trim()?.split(' ')?.mapNotNull { it.toIntOrNull() }.orEmpty()
     } else emptyList()
     return Pack(
@@ -99,12 +102,15 @@ private fun readPack(cr: ContentResolver, hasBypass: Boolean): Pack {
         currentUa = -(b.num("CURRENT_NOW", -60_000_000L..60_000_000L) ?: 0L),
         voltageUv = b.num("VOLTAGE_NOW", 0L..6_000_000L) ?: 0L,
         cellC = (b.num("TEMP", -500L..1500L) ?: 0L) / 10f,
-        boardC = (KernelNodeIO.readLong(ThermalNodes.BATT_THERM_ZONE) ?: 0L) / 1000f,
+        // The board thermistor the kernel publishes, found by type: zone numbers differ per device.
+        boardC = profile.boardTempPath?.let { KernelNodeIO.readLong(it) }
+            ?.let { if (it > 1000L) it / 1000f else it / 10f },
+        boardLabel = profile.boardTempLabel,
         full = b.num("CHARGE_FULL", 0L..20_000_000L) ?: 0L,
         design = b.num("CHARGE_FULL_DESIGN", 0L..20_000_000L) ?: 0L,
         cycles = b["CYCLE_COUNT"]?.trim()?.toIntOrNull() ?: 0,
         adapter = if (usbOnline) "%s · %.1f V".format(u["TYPE"] ?: "USB", (u.num("VOLTAGE_NOW", 0L..25_000_000L) ?: 0L) / 1e6) else null,
-        bypassMode = if (!hasBypass) ThermalNodes.BYPASS_MODE_OFF
+        bypassMode = if (!DeviceSupport.bypassCharging) ThermalNodes.BYPASS_MODE_OFF
             else Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT),
         bypassState = state.getOrElse(0) { 0 },
         bypassDrainMa = state.getOrElse(1) { 0 },
@@ -116,13 +122,14 @@ private fun readPack(cr: ContentResolver, hasBypass: Boolean): Pack {
 @Composable
 fun BatteryPage() {
     val cs = MaterialTheme.colorScheme
-    val cr = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val cr = context.contentResolver
     var pack by remember { mutableStateOf<Pack?>(null) }
     var flow by remember { mutableStateOf(listOf<Float>()) }
     LaunchedEffect(Unit) {
-        val hasBypass = withContext(Dispatchers.IO) { DeviceSupport.bypassCharging }
+        val profile = withContext(Dispatchers.IO) { DeviceProfiles.get(context) }
         while (true) {
-            val p = withContext(Dispatchers.IO) { readPack(cr, hasBypass) }
+            val p = withContext(Dispatchers.IO) { readPack(cr, profile) }
             pack = p
             val signedW = if (p.watts < 0.005f) 0f else if (p.charging) p.watts else -p.watts
             flow = (flow + signedW).takeLast(90)
@@ -157,7 +164,7 @@ fun BatteryPage() {
             }
             Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(Kit.Gap)) {
                 Chip("Cell", "%.1f°".format(p.cellC), p.cellC >= 42f, Modifier.weight(1f))
-                Chip("Board", "%.1f°".format(p.boardC), false, Modifier.weight(1f))
+                Chip(p.boardLabel ?: "Board", p.boardC?.let { "%.1f°".format(it) } ?: "—", false, Modifier.weight(1f))
                 Chip("Health", "%.0f%%".format(p.health), p.health in 0.1f..80f, Modifier.weight(1f))
             }
         }
