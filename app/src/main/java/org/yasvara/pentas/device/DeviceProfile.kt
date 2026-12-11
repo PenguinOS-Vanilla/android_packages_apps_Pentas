@@ -217,18 +217,27 @@ object DeviceProfiles {
         val kgslLink = File("/sys/class/kgsl/kgsl-3d0").takeIf { it.exists() }
         val kgslRoot = kgslLink?.let { runCatching { it.canonicalFile }.getOrDefault(it) }
         val kgslDevice = kgslRoot?.parentFile?.parentFile
-        val classDevfreq = files(File("/sys/class/devfreq"))
-        val deviceDevfreq = files(kgslDevice?.let { File(it, "devfreq") })
-        val devfreqDirs = (deviceDevfreq + classDevfreq).distinctBy {
-            runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+        // Qualcomm names the GPU's devfreq device after its platform device. Look it up by name
+        // first: the kgsl device's devfreq directory is plain sysfs, which system_app may
+        // search but not list.
+        val namedDevfreq = kgslDevice?.let { device ->
+            listOf(File(device, "devfreq/${device.name}"), File("/sys/class/devfreq/${device.name}"))
+                .firstOrNull(::hasFrequencyNode)
         }
-        val kgslDevicePath = kgslDevice?.let { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
-        val devfreq = devfreqDirs.firstOrNull { dir ->
-            val path = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
-            val isKgslChild = kgslDevicePath != null && path.startsWith("$kgslDevicePath/")
-            val looksLikeGpu = dir.name.contains("gpu", true) || dir.name.contains("kgsl", true) ||
-                dir.name.contains("3d0", true)
-            (isKgslChild || looksLikeGpu) && hasFrequencyNode(dir)
+        val devfreq = namedDevfreq ?: run {
+            val classDevfreq = files(File("/sys/class/devfreq"))
+            val deviceDevfreq = files(kgslDevice?.let { File(it, "devfreq") })
+            val devfreqDirs = (deviceDevfreq + classDevfreq).distinctBy {
+                runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+            }
+            val kgslDevicePath = kgslDevice?.let { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+            devfreqDirs.firstOrNull { dir ->
+                val path = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+                val isKgslChild = kgslDevicePath != null && path.startsWith("$kgslDevicePath/")
+                val looksLikeGpu = dir.name.contains("gpu", true) || dir.name.contains("kgsl", true) ||
+                    dir.name.contains("3d0", true)
+                (isKgslChild || looksLikeGpu) && hasFrequencyNode(dir)
+            }
         }
         val rootFile = kgslRoot ?: devfreq ?: return null
         val root = rootFile.absolutePath
