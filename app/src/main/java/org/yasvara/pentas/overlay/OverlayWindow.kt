@@ -25,7 +25,6 @@ import org.yasvara.pentas.ui.kit.LocalPentasHaptics
 import org.yasvara.pentas.ui.kit.rememberPentasHaptics
 import org.yasvara.pentas.ui.theme.PentasColorResolver
 import org.yasvara.pentas.ui.theme.sansTypography
-import org.yasvara.rekam.controls.OverlayOwner
 
 /** A ComposeView ready for an overlay window, reactively themed via [PentasColorResolver]. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

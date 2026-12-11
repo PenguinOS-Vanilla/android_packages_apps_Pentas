@@ -65,7 +65,7 @@ import org.yasvara.pentas.ui.kit.LocalPentasHaptics
 import org.yasvara.pentas.ui.kit.PentasHaptics
 import org.yasvara.pentas.ui.tuning.KelirCompare
 import org.yasvara.pentas.ui.tuning.LocalTunerPreview
-import org.yasvara.rekam.controls.HideFromCapture
+import org.yasvara.pentas.overlay.capture.HideFromCapture
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
