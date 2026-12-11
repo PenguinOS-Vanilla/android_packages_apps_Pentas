@@ -103,7 +103,7 @@ object ThermalProfiles {
         "AR/VR", "Data Transfer", "Battery Saver",
     )
 
-    /** Profiles that benefit from migt/metis frame boost + WALT sched boost. */
+    /** Profiles that get the kernel game boost (migt/metis frame boost, thermal boost hint). */
     fun isGamingSconfig(sconfig: Int): Boolean = when (sconfig) {
         10, 13, 20 -> true
         else -> false

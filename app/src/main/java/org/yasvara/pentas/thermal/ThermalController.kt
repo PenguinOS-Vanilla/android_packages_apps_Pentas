@@ -28,6 +28,7 @@ import org.yasvara.pentas.charging.ChargingProfiles
 import org.yasvara.pentas.thermal.custom.CustomProfileRepository
 import org.yasvara.pentas.data.SettingsIO
 import org.yasvara.pentas.device.DeviceSupport
+import org.yasvara.pentas.device.DisplayNodes
 import org.yasvara.pentas.device.Ledger
 
 /**
@@ -73,8 +74,22 @@ class ThermalController @Inject constructor(
     private var batterySaverActive = false
     private var savedPeakRefreshRate = 120f
 
-    // HBM & DC dimming disp_param writes are owned exclusively by system_server's
-    // ThermalPolicyBridge so Pentas never races with system_server on disp_param.
+    // ── HBM / DC dimming state ──────────────────────────────────────────────
+    // Yasvara's system_server owns these now; without PentasService the control plane does.
+    private var hbmActive = false
+    private var savedBrightness = 128
+    private var savedAutoBrightness = 0
+    private var hbmTimeoutMinutes = 5
+    private var dcDimmingActive = false
+
+    private val hbmTimeoutRunnable = Runnable {
+        if (hbmActive) guarded("HBM timeout") {
+            Log.i(TAG, "HBM auto-timeout after $hbmTimeoutMinutes minutes")
+            Settings.System.putIntForUser(
+                resolver, ThermalProfiles.KEY_HBM_ENABLED, 0, UserHandle.USER_CURRENT
+            ) // observer applies the change
+        }
+    }
 
     @Volatile
     private var started = false
@@ -221,6 +236,8 @@ class ThermalController @Inject constructor(
         applyTempOffset()
         applyChargingProfile()
         applyBypassCharging(fromExplicitToggle = false)
+        applyHbm()
+        applyDcDimming()
     }
 
     private fun applyChargingProfile() {
@@ -349,20 +366,33 @@ class ThermalController @Inject constructor(
         return true
     }
 
-    /** Kernel game boost: migt frame boost and load tracking, metis fboost, WALT sched_boost. */
+    /**
+     * Kernel game boost: migt frame boost and load tracking, metis fboost, the thermal boost
+     * hint. Only nodes this kernel lets Pentas write are touched; on a 6.6 kernel without
+     * migt/metis that is often none, and the gaming sconfig is the whole boost. WALT's
+     * sched_boost is left to the QTI perf HAL: it is root-only, and a second writer fights its
+     * perf locks, pinning every task to the big cores.
+     */
     private fun applyGameBoost(enable: Boolean) {
         if (enable == gameBoostActive) return
         gameBoostActive = enable
 
-        KernelNodeIO.write(ThermalNodes.MIGT_FRAME_BOOST, enable)
-        KernelNodeIO.write(ThermalNodes.MIGT_FLT_TARGET_FPS, if (enable) 120 else 0)
-        KernelNodeIO.write(ThermalNodes.MIGT_FLT_PREBOOST, enable)
-        KernelNodeIO.write(ThermalNodes.MIGT_GLK_DISABLE, !enable)
-        KernelNodeIO.write(ThermalNodes.METIS_FBOOST, enable)
-        KernelNodeIO.write(ThermalNodes.SCHED_BOOST, enable)
-        KernelNodeIO.write(ThermalNodes.THERMAL_BOOST, enable)
-        Log.i(TAG, "Game boost ${if (enable) "ENABLED" else "DISABLED"}")
+        val writes = listOf(
+            ThermalNodes.MIGT_FRAME_BOOST to enable.flag,
+            ThermalNodes.MIGT_FLT_TARGET_FPS to if (enable) "120" else "0",
+            ThermalNodes.MIGT_FLT_PREBOOST to enable.flag,
+            ThermalNodes.MIGT_GLK_DISABLE to (!enable).flag,
+            ThermalNodes.METIS_FBOOST to enable.flag,
+            ThermalNodes.THERMAL_BOOST to enable.flag,
+        ).filter { (node, _) -> KernelNodeIO.isWritable(node) }
+        writes.forEach { (node, value) -> KernelNodeIO.write(node, value) }
+        Log.i(TAG, "Game boost ${if (enable) "ENABLED" else "DISABLED"} (${writes.size} nodes)")
     }
+
+    private val Boolean.flag get() = if (this) "1" else "0"
+
+    /** thermal_message/screen_state is root-only on some kernels; then the hint is skipped. */
+    private val screenStateWritable by lazy { KernelNodeIO.isWritable(ThermalNodes.SCREEN_STATE) }
 
     private fun applyTempLimit() {
         setProp(ThermalProfiles.PROP_TEMP_LIMIT, tempLimit.toString())
@@ -404,6 +434,67 @@ class ThermalController @Inject constructor(
             KernelNodeIO.write(ThermalNodes.BYPASS_CHARGE, mode)
         } else {
             KernelNodeIO.write(ThermalNodes.SMART_NIGHT, mode != ThermalNodes.BYPASS_MODE_OFF)
+        }
+    }
+
+    // ── HBM (High Brightness Mode) ──────────────────────────────────────────
+
+    private fun applyHbm() {
+        // No panel node: leave the setting alone, and never take over the user's brightness.
+        val hbm = DisplayNodes.hbm ?: return
+        val enable = Settings.System.getIntForUser(
+            resolver, ThermalProfiles.KEY_HBM_ENABLED, 0, UserHandle.USER_CURRENT
+        ) == 1
+        hbmTimeoutMinutes = Settings.System.getIntForUser(
+            resolver, ThermalProfiles.KEY_HBM_TIMEOUT, 5, UserHandle.USER_CURRENT
+        )
+
+        if (enable && !hbmActive) {
+            savedBrightness = Settings.System.getIntForUser(
+                resolver, Settings.System.SCREEN_BRIGHTNESS, 128, UserHandle.USER_CURRENT
+            )
+            savedAutoBrightness = Settings.System.getIntForUser(
+                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0, UserHandle.USER_CURRENT
+            )
+            Settings.System.putIntForUser(
+                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, UserHandle.USER_CURRENT
+            )
+            KernelNodeIO.write(hbm.path, hbm.on)
+            Settings.System.putIntForUser(
+                resolver, Settings.System.SCREEN_BRIGHTNESS, 255, UserHandle.USER_CURRENT
+            )
+            hbmActive = true
+
+            handler.removeCallbacks(hbmTimeoutRunnable)
+            if (hbmTimeoutMinutes > 0) {
+                handler.postDelayed(hbmTimeoutRunnable, hbmTimeoutMinutes * 60_000L)
+            }
+            Log.i(TAG, "HBM ON (saved brightness=$savedBrightness, timeout=${hbmTimeoutMinutes}min)")
+        } else if (!enable && hbmActive) {
+            KernelNodeIO.write(hbm.path, hbm.off)
+            Settings.System.putIntForUser(
+                resolver, Settings.System.SCREEN_BRIGHTNESS, savedBrightness,
+                UserHandle.USER_CURRENT
+            )
+            Settings.System.putIntForUser(
+                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, savedAutoBrightness,
+                UserHandle.USER_CURRENT
+            )
+            hbmActive = false
+            handler.removeCallbacks(hbmTimeoutRunnable)
+            Log.i(TAG, "HBM OFF (restored brightness=$savedBrightness)")
+        }
+    }
+
+    private fun applyDcDimming() {
+        val dc = DisplayNodes.dc ?: return
+        val enable = Settings.System.getIntForUser(
+            resolver, ThermalProfiles.KEY_DC_DIMMING, 0, UserHandle.USER_CURRENT
+        ) == 1
+        if (enable != dcDimmingActive) {
+            KernelNodeIO.write(dc.path, dc.value(enable))
+            dcDimmingActive = enable
         }
     }
 
@@ -455,14 +546,18 @@ class ThermalController @Inject constructor(
             object : android.content.BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: android.content.Intent) {
                     val on = intent.action == android.content.Intent.ACTION_SCREEN_ON
-                    handler.post { guarded("screen state") { KernelNodeIO.write(ThermalNodes.SCREEN_STATE, on) } }
+                    handler.post {
+                        guarded("screen state") {
+                            if (screenStateWritable) KernelNodeIO.write(ThermalNodes.SCREEN_STATE, on)
+                        }
+                    }
                 }
             },
             filter,
             null,
             handler,
         )
-        KernelNodeIO.write(ThermalNodes.SCREEN_STATE, true)
+        if (screenStateWritable) KernelNodeIO.write(ThermalNodes.SCREEN_STATE, true)
     }
 
     private fun registerChargerReceiver() {
@@ -504,6 +599,9 @@ class ThermalController @Inject constructor(
             ThermalProfiles.KEY_APP_PROFILES,
             ThermalProfiles.KEY_CUSTOM_PROFILES,
             ThermalProfiles.KEY_BYPASS_CHARGING,
+            ThermalProfiles.KEY_HBM_ENABLED,
+            ThermalProfiles.KEY_HBM_TIMEOUT,
+            ThermalProfiles.KEY_DC_DIMMING,
         ).forEach {
             resolver.registerContentObserver(
                 Settings.System.getUriFor(it), false, observer, UserHandle.USER_ALL
@@ -535,6 +633,9 @@ class ThermalController @Inject constructor(
                 reconcile()
             }
             uri.contains(ThermalProfiles.KEY_BYPASS_CHARGING) -> applyBypassCharging()
+            uri.contains(ThermalProfiles.KEY_HBM_ENABLED) ||
+                uri.contains(ThermalProfiles.KEY_HBM_TIMEOUT) -> applyHbm()
+            uri.contains(ThermalProfiles.KEY_DC_DIMMING) -> applyDcDimming()
             else -> applyAll()
         }
     }
