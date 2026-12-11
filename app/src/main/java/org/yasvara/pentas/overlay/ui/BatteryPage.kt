@@ -45,6 +45,8 @@ import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
 import java.io.File
 import kotlin.math.abs
+import org.yasvara.pentas.device.DeviceProfile
+import org.yasvara.pentas.device.DeviceProfiles
 import org.yasvara.pentas.device.DeviceSupport
 
 private data class Pack(
@@ -52,7 +54,8 @@ private data class Pack(
     val currentUa: Long,
     val voltageUv: Long,
     val cellC: Float,
-    val boardC: Float,
+    val boardC: Float?,
+    val boardLabel: String?,
     val full: Long,
     val design: Long,
     val cycles: Int,
@@ -78,16 +81,20 @@ private fun uevent(dir: String): Map<String, String> = runCatching {
 /** The gauge reports "unsupported" as a large negative sentinel; reject out-of-band values. */
 private fun Map<String, String>.num(k: String, sane: LongRange) = this[k]?.trim()?.toLongOrNull()?.takeIf { it in sane }
 
-private fun readPack(cr: ContentResolver): Pack {
+private fun readPack(cr: ContentResolver, profile: DeviceProfile): Pack {
     val b = uevent("battery")
     val u = uevent("usb")
-    val state = KernelNodeIO.read(ThermalNodes.BYPASS_STATE)?.trim()?.split(' ')?.mapNotNull { it.toIntOrNull() }.orEmpty()
+    val state = if (!DeviceSupport.bypassCharging) emptyList()
+        else KernelNodeIO.read(ThermalNodes.BYPASS_STATE)?.trim()?.split(' ')?.mapNotNull { it.toIntOrNull() }.orEmpty()
     return Pack(
         capacity = b["CAPACITY"]?.trim()?.toIntOrNull() ?: 0,
         currentUa = -(b.num("CURRENT_NOW", -60_000_000L..60_000_000L) ?: 0L),
         voltageUv = b.num("VOLTAGE_NOW", 0L..6_000_000L) ?: 0L,
         cellC = (b.num("TEMP", -500L..1500L) ?: 0L) / 10f,
-        boardC = (KernelNodeIO.readLong(ThermalNodes.BATT_THERM_ZONE) ?: 0L) / 1000f,
+        // The board thermistor the kernel publishes, found by type: zone numbers differ per device.
+        boardC = profile.boardTempPath?.let { KernelNodeIO.readLong(it) }
+            ?.let { if (it > 1000L) it / 1000f else it / 10f },
+        boardLabel = profile.boardTempLabel,
         full = b.num("CHARGE_FULL", 0L..20_000_000L) ?: 0L,
         design = b.num("CHARGE_FULL_DESIGN", 0L..20_000_000L) ?: 0L,
         cycles = b["CYCLE_COUNT"]?.trim()?.toIntOrNull() ?: 0,
@@ -104,12 +111,14 @@ private fun readPack(cr: ContentResolver): Pack {
 @Composable
 fun BatteryPage() {
     val cs = MaterialTheme.colorScheme
-    val cr = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val cr = context.contentResolver
     var pack by remember { mutableStateOf<Pack?>(null) }
     var flow by remember { mutableStateOf(listOf<Float>()) }
     LaunchedEffect(Unit) {
+        val profile = withContext(Dispatchers.IO) { DeviceProfiles.get(context) }
         while (true) {
-            val p = withContext(Dispatchers.IO) { readPack(cr) }
+            val p = withContext(Dispatchers.IO) { readPack(cr, profile) }
             pack = p
             flow = (flow + if (p.charging) p.watts else -p.watts).takeLast(90)
             delay(1000)
@@ -128,7 +137,7 @@ fun BatteryPage() {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Chip("Cell", "%.1f°".format(p.cellC), p.cellC >= 42f, Modifier.weight(1f))
-                Chip("Board", "%.1f°".format(p.boardC), false, Modifier.weight(1f))
+                Chip(p.boardLabel ?: "Board", p.boardC?.let { "%.1f°".format(it) } ?: "—", false, Modifier.weight(1f))
                 Chip("Health", "%.0f%%".format(p.health), p.health in 0.1f..80f, Modifier.weight(1f))
             }
         }

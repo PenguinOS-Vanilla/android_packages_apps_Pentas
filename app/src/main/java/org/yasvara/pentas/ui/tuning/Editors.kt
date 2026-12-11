@@ -73,6 +73,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import org.yasvara.pentas.device.PlatformSupport
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
@@ -286,6 +288,19 @@ fun ClockEditor(perf: PerfTuner, profile: PerfTuner.PerfProfile, editable: Boole
     val haptics = LocalPentasHaptics.current
     var live by remember { mutableStateOf(emptyMap<Int, Long>()) }
     var gpuCap by remember { mutableLongStateOf(0L) }
+    // Write access changes only with the ROM or SELinux policy: probe on entry and on resume,
+    // not on a timer, so denied nodes are not reopened every few seconds.
+    var probe by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { probe++ }
+    var writableCpu by remember { mutableStateOf<Map<Int, Boolean>?>(null) }
+    var writableGpu by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(perf, probe) {
+        val (cpu, gpu) = withContext(Dispatchers.IO) {
+            perf.cpuClusters.associate { it.policyIndex to perf.canTuneCpuRange(it) } to perf.canTuneGpuRange()
+        }
+        writableCpu = cpu
+        writableGpu = gpu
+    }
     LaunchedEffect(Unit) {
         while (true) {
             val (cpuLive, gpuLive) = withContext(Dispatchers.IO) {
@@ -301,7 +316,7 @@ fun ClockEditor(perf: PerfTuner, profile: PerfTuner.PerfProfile, editable: Boole
             val t = profile.clusters[c.policyIndex] ?: PerfTuner.ClusterTuning()
             ClockRange(
                 c.name, c.availableKhz, t.minKhz ?: c.hwMinKhz, t.maxKhz ?: c.hwMaxKhz, live[c.policyIndex] ?: 0L,
-                editable, format = { "%.2f".format(it / 1e6) }, unit = "GHz",
+                editable, writableCpu?.get(c.policyIndex), format = { "%.2f".format(it / 1e6) }, unit = "GHz",
             ) { lo, hi ->
                 val tuned = t.copy(minKhz = lo.takeIf { it != c.hwMinKhz }, maxKhz = hi.takeIf { it != c.hwMaxKhz })
                 onCommit(profile.copy(clusters = profile.clusters + (c.policyIndex to tuned)))
@@ -312,11 +327,19 @@ fun ClockEditor(perf: PerfTuner, profile: PerfTuner.PerfProfile, editable: Boole
     if (gpu.availableHz.size > 1) Block(padding = 10.dp) {
         ClockRange(
             "GPU", gpu.availableHz, profile.gpuMinHz ?: gpu.hwMinHz, profile.gpuMaxHz ?: gpu.hwMaxHz, gpuCap,
-            editable, format = { "${it / 1_000_000}" }, unit = "MHz",
+            editable, writableGpu, format = { "${it / 1_000_000}" }, unit = "MHz",
         ) { lo, hi ->
             onCommit(profile.copy(gpuMinHz = lo.takeIf { it != gpu.hwMinHz }, gpuMaxHz = hi.takeIf { it != gpu.hwMaxHz }))
         }
     }
+    val readOnly = writableCpu?.let { w -> perf.cpuClusters.any { it.availableKhz.size > 1 && w[it.policyIndex] == false } } == true ||
+        (gpu.availableHz.size > 1 && writableGpu == false)
+    if (readOnly) Text(
+        "This kernel doesn't let Pentas set some of these clocks. They show the live limit instead.",
+        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        style = label(11.sp),
+        color = cs.onSurfaceVariant,
+    )
     if (editable && !profile.isDefault) Text(
         "Reset to stock",
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
@@ -336,10 +359,19 @@ private fun ClockRange(
     max: Long,
     liveCap: Long,
     editable: Boolean,
+    /** Whether both ends of the range can be written; null while that is still being checked. */
+    accessGranted: Boolean?,
     format: (Long) -> String,
     unit: String,
     onCommit: (Long, Long) -> Unit,
 ) {
+    if (table.size < 2) return
+    if (accessGranted != true) {
+        SettingRow(name,
+            value = liveCap.takeIf { it > 0L }?.let { "${format(it)} $unit" } ?: "Automatic",
+            tag = { Tag(if (accessGranted == null) "Checking" else "Read-only") })
+        return
+    }
     var lo by remember(name, min) { mutableIntStateOf(table.indexOfNearest(min)) }
     var hi by remember(name, max) { mutableIntStateOf(table.indexOfNearest(max)) }
     val ceiling = liveCap.takeIf { it in 1 until table[hi] }
