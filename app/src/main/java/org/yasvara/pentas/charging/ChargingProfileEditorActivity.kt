@@ -44,11 +44,20 @@ import org.yasvara.pentas.ui.settings.SettingsValueSlider
 import org.yasvara.pentas.ui.theme.PentasTheme
 import javax.inject.Inject
 import kotlin.math.roundToInt
+import org.yasvara.pentas.device.DeviceSupport
 
 @AndroidEntryPoint(ComponentActivity::class)
 class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
 
     private val vm: ChargingProfileEditorViewModel by viewModels()
+
+    /** A warning and the load waiting on it, for presets that push current, heat or bypass. */
+    private var pendingCaution by mutableStateOf<Pair<String, () -> Unit>?>(null)
+
+    /** Runs [apply] at once, or once the user accepts [caution]. */
+    private fun confirmThen(caution: String?, apply: () -> Unit) {
+        if (caution == null) apply() else pendingCaution = caution to apply
+    }
     @Inject lateinit var repository: ChargingProfileRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -201,8 +210,21 @@ class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
         if (showImporter) {
             ImporterSheet(
                 repository = repository,
-                onPick = { vm.importFrom(it); showImporter = false },
+                onPick = { source ->
+                    showImporter = false
+                    confirmThen(ChargingCautions.forSource(source)) { vm.importFrom(source) }
+                },
                 onDismiss = { showImporter = false },
+            )
+        }
+
+        pendingCaution?.let { (text, apply) ->
+            ChargingCautionDialog(
+                title = ChargingCautions.AGGRESSIVE_TITLE,
+                text = text,
+                confirmLabel = "Load anyway",
+                onConfirm = { pendingCaution = null; apply() },
+                onDismiss = { pendingCaution = null },
             )
         }
     }
@@ -259,7 +281,8 @@ class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
         val cs = MaterialTheme.colorScheme
 
         SectionLabel("Quick Presets")
-        val presets = ChargingSuggestionEngine.PRESETS
+        // Gaming Bypass is nothing but bypass; other presets drop it when saved.
+        val presets = ChargingSuggestionEngine.PRESETS.filter { ChargingCautions.available(it) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             presets.chunked(2).forEach { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -268,7 +291,7 @@ class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
                             preset = preset,
                             selected = vm.activePresetId == preset.id,
                             modifier = Modifier.weight(1f),
-                            onClick = { vm.applyPreset(preset) },
+                            onClick = { confirmThen(ChargingCautions.forSource(preset)) { vm.applyPreset(preset) } },
                         )
                     }
                     if (pair.size == 1) {
@@ -300,8 +323,10 @@ class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
         SectionLabel("Speed & Comfort")
         EasyTunerCard()
 
-        SectionLabel("Bypass Charging")
-        EasyBypassCard()
+        if (DeviceSupport.bypassCharging) {
+            SectionLabel("Bypass Charging")
+            EasyBypassCard()
+        }
 
         Spacer(Modifier.height(10.dp))
         TextButton(
@@ -550,8 +575,10 @@ class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
         SectionLabel("Kernel Policy & Envelope")
         AdvancedPolicyCard()
 
-        SectionLabel("Bypass Regulator (ZDFB v3 + SC8581 CP-Bypass)")
-        AdvancedBypassCard()
+        if (DeviceSupport.bypassCharging) {
+            SectionLabel("Bypass Regulator (ZDFB v3 + SC8581 CP-Bypass)")
+            AdvancedBypassCard()
+        }
 
         SectionLabel("Live Hardware Sensors")
         HardwareTelemetryCard()
@@ -737,16 +764,18 @@ class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChargingPolicyPresets.Preset.entries.forEach { preset ->
+                    ChargingPolicyPresets.Preset.entries.filter {
+                        DeviceSupport.bypassCharging || it != ChargingPolicyPresets.Preset.UNRESTRICTED
+                    }.forEach { preset ->
                         Column(
                             Modifier.weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(cs.primaryContainer.copy(alpha = 0.35f))
-                                .clickable { vm.applyPolicyPreset(preset) }
+                                .clickable { confirmThen(ChargingCautions.forPolicy(preset)) { vm.applyPolicyPreset(preset) } }
                                 .padding(10.dp),
                         ) {
                             Text(preset.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            Text(preset.summary, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, lineHeight = 13.sp)
+                            Text(preset.summary(DeviceSupport.bypassCharging), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, lineHeight = 13.sp)
                         }
                     }
                 }
@@ -1040,11 +1069,11 @@ class ChargingProfileEditorActivity : Hilt_ChargingProfileEditorActivity() {
                     .verticalScroll(rememberScrollState()),
             ) {
                 SheetLabel("Curated Presets")
-                ChargingSuggestionEngine.PRESETS.forEach { p ->
+                ChargingSuggestionEngine.PRESETS.filter { ChargingCautions.available(it) }.forEach { p ->
                     SourceRow(p.name, p.description) { onPick(p) }
                 }
                 SheetLabel("Onyx Reference Schedules")
-                ChargingSuggestionEngine.VENDOR_TEMPLATES.forEach { v ->
+                ChargingSuggestionEngine.VENDOR_TEMPLATES.filter { ChargingCautions.available(it) }.forEach { v ->
                     SourceRow(v.name, v.description) { onPick(v) }
                 }
                 val saved = repository.loadAll()

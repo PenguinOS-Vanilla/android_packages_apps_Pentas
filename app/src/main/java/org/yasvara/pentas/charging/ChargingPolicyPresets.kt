@@ -169,10 +169,23 @@ object ChargingPolicyPresets {
         MARATHON("Gaming Hybrid", "SC8581 CP-Bypass (>12 W) + 55 °C JEITA"),
         UNRESTRICTED("Max 100 W", "22 A envelope, flat ladder, CP-Bypass");
 
-        fun build(): ChargingPolicy = when (this) {
-            BALANCED -> balanced()
-            MARATHON -> marathon()
-            UNRESTRICTED -> unrestricted()
+        /** Without a bypass node the bypass regulator and net-zero loop have nothing to drive. */
+        fun build(supportsBypass: Boolean = true): ChargingPolicy {
+            val policy = when (this) {
+                BALANCED -> balanced()
+                MARATHON -> marathon()
+                UNRESTRICTED -> unrestricted()
+            }
+            return if (supportsBypass) policy else withoutBypass(policy)
         }
+
+        fun summary(supportsBypass: Boolean): String =
+            if (this == MARATHON && !supportsBypass) "55 °C JEITA for gaming" else summary
     }
+
+    /** [policy] with bypass and the net-zero loop removed, for devices without a bypass node. */
+    fun withoutBypass(policy: ChargingPolicy): ChargingPolicy = policy.copy(
+        bypass = null,
+        dynamics = policy.dynamics.copy(netzero = false, netzeroTargetMa = 0),
+    )
 }

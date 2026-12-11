@@ -79,6 +79,8 @@ import java.util.Locale
 import org.yasvara.pentas.device.DeviceProfiles
 import org.yasvara.pentas.device.DeviceSupport
 import org.yasvara.pentas.device.PlatformSupport
+import org.yasvara.pentas.charging.ChargingCautionDialog
+import org.yasvara.pentas.charging.ChargingCautions
 
 /** The system-wide baseline every game starts from: live SoC telemetry, clocks, thermal scene, charging. */
 class GlobalActivity : ComponentActivity() {
@@ -158,6 +160,7 @@ private fun Global(revision: Int, finish: () -> Unit) {
             Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, ThermalNodes.BYPASS_MODE_OFF, UserHandle.USER_CURRENT)
         )
     }
+    var pendingBypass by remember { mutableStateOf<Int?>(null) }
     var showMoreThermal by remember { mutableStateOf(false) }
 
     val customJson = remember(revision) {
@@ -476,12 +479,30 @@ private fun Global(revision: Int, finish: () -> Unit) {
                     selected = bypassMode.takeIf { PlatformSupport.pentasService || it != ThermalNodes.BYPASS_MODE_GAMES_VIDEO }
                         ?: ThermalNodes.BYPASS_MODE_AUTO,
                     onSelect = { next ->
+                        if (ChargingCautions.turnsBypassOn(bypassMode, next)) {
+                            pendingBypass = next
+                        } else {
+                            bypassMode = next
+                            Settings.System.putIntForUser(
+                                cr, ThermalProfiles.KEY_BYPASS_CHARGING, next, UserHandle.USER_CURRENT
+                            )
+                        }
+                    },
+                    height = 38.dp,
+                )
+            }
+            pendingBypass?.let { next ->
+                ChargingCautionDialog(
+                    title = ChargingCautions.BYPASS_TITLE,
+                    text = ChargingCautions.BYPASS_TEXT,
+                    onConfirm = {
+                        pendingBypass = null
                         bypassMode = next
                         Settings.System.putIntForUser(
                             cr, ThermalProfiles.KEY_BYPASS_CHARGING, next, UserHandle.USER_CURRENT
                         )
                     },
-                    height = 38.dp,
+                    onDismiss = { pendingBypass = null },
                 )
             }
         }
