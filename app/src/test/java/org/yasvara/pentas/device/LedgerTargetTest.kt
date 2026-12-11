@@ -13,7 +13,7 @@ class LedgerTargetTest {
     @Test
     fun everyTargetResolvesFromItsId() {
         listOf(
-            Target.Node("/sys/a"), Target.SecureSetting("s", null),
+            Target.Node("/sys/a"), Target.WriteOnlyNode("/sys/b"), Target.SecureSetting("s", null),
             Target.SystemSetting("y", null), Target.GlobalSetting("g", null), Target.Ringer, Target.Dnd,
             Target.GameDnd, Target.ColorMode, Target.HwOverlays,
         ).forEach { target ->
