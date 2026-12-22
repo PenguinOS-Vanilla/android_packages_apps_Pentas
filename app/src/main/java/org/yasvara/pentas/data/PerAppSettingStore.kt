@@ -31,6 +31,8 @@ class PerAppSettingStore @Inject constructor(
     private val luwes: Luwes,
 ) {
     private val display by lazy { DisplayColorManager.get(context) }
+    @Volatile private var appliedGameContrast = false
+    @Volatile private var appliedSdr2Hdr = false
     private fun live(pkg: String) = session.currentPackage == pkg
 
     /** Render scale; system_server resizes the game's buffers from this key. */
@@ -41,6 +43,30 @@ class PerAppSettingStore @Inject constructor(
     fun setDisplayStyle(pkg: String, mode: Int) {
         io.putPerApp(KEY_DISPLAY_STYLE, pkg, mode.takeIf { it > 0 })
         if (live(pkg)) display.applyStyle(mode)
+    }
+
+    /** Hardware DSPP GameContrast (zero GPU overhead; applied by DeviceDisplayTouchBridge). */
+    fun dfGameContrast(pkg: String) = io.getPerAppInt(KEY_DF_GAME_CONTRAST, pkg, 0) == 1
+    fun setDfGameContrast(pkg: String, on: Boolean) {
+        io.putPerApp(KEY_DF_GAME_CONTRAST, pkg, if (on) 1 else null)
+        if (live(pkg)) {
+            putSystemInt(SYS_DF_GAME_CONTRAST, if (on) 1 else 0)
+            appliedGameContrast = on
+        }
+    }
+
+    /** Hardware DSPP SDR-to-HDR tone-mapping (zero GPU overhead; applied by DeviceDisplayTouchBridge). */
+    fun dfSdr2Hdr(pkg: String) = io.getPerAppInt(KEY_DF_SDR2HDR, pkg, 0) == 1
+    fun setDfSdr2Hdr(pkg: String, on: Boolean) {
+        io.putPerApp(KEY_DF_SDR2HDR, pkg, if (on) 1 else null)
+        if (live(pkg)) {
+            putSystemInt(SYS_DF_SDR2HDR, if (on) 1 else 0)
+            appliedSdr2Hdr = on
+        }
+    }
+
+    private fun putSystemInt(key: String, value: Int) {
+        Settings.System.putIntForUser(context.contentResolver, key, value, UserHandle.USER_CURRENT)
     }
 
     /** Hentak 4D haptics; system_server arms the session game from these keys. */
@@ -71,13 +97,29 @@ class PerAppSettingStore @Inject constructor(
     ).orEmpty().split(',').filter { it.isNotEmpty() }.toSet()
 
     /** Applied at session start, cleared at session end. */
-    fun applySession(pkg: String) {
+    fun applySession(pkg: String, isGame: Boolean = true) {
         display.applyForGame(displayStyle(pkg))
-        if (gpuComposition(pkg)) forceClientComposition(true)
+        if (isGame && dfGameContrast(pkg)) {
+            putSystemInt(SYS_DF_GAME_CONTRAST, 1)
+            appliedGameContrast = true
+        }
+        if (dfSdr2Hdr(pkg)) {
+            putSystemInt(SYS_DF_SDR2HDR, 1)
+            appliedSdr2Hdr = true
+        }
+        if (isGame && gpuComposition(pkg)) forceClientComposition(true)
     }
 
     fun clearSession(pkg: String?) {
         display.restore()
+        if (appliedGameContrast || (pkg != null && dfGameContrast(pkg))) {
+            putSystemInt(SYS_DF_GAME_CONTRAST, 0)
+            appliedGameContrast = false
+        }
+        if (appliedSdr2Hdr || (pkg != null && dfSdr2Hdr(pkg))) {
+            putSystemInt(SYS_DF_SDR2HDR, 0)
+            appliedSdr2Hdr = false
+        }
         if (pkg != null && gpuComposition(pkg)) forceClientComposition(false)
     }
 
@@ -96,7 +138,16 @@ class PerAppSettingStore @Inject constructor(
     }
 
     fun removeAllForPackage(pkg: String) {
-        listOf(KEY_RESOLUTION, KEY_DISPLAY_STYLE, ThermalProfiles.KEY_APP_PROFILES, KEY_HENTAK, KEY_HENTAK_SENS, KEY_HENTAK_SOURCE).forEach { io.putPerApp(it, pkg, null) }
+        listOf(
+            KEY_RESOLUTION, KEY_DISPLAY_STYLE, KEY_DF_GAME_CONTRAST, KEY_DF_SDR2HDR,
+            ThermalProfiles.KEY_APP_PROFILES, KEY_HENTAK, KEY_HENTAK_SENS, KEY_HENTAK_SOURCE,
+        ).forEach { io.putPerApp(it, pkg, null) }
+        if (live(pkg)) {
+            putSystemInt(SYS_DF_GAME_CONTRAST, 0)
+            putSystemInt(SYS_DF_SDR2HDR, 0)
+            appliedGameContrast = false
+            appliedSdr2Hdr = false
+        }
         touch.removeAll(pkg)
         setGpuComposition(pkg, false)
         luwes.clear(pkg)
@@ -105,6 +156,10 @@ class PerAppSettingStore @Inject constructor(
     companion object {
         const val KEY_RESOLUTION = "pentas_game_resolution"
         const val KEY_DISPLAY_STYLE = "pentas_display_style"
+        const val KEY_DF_GAME_CONTRAST = "pentas_df_game_contrast"
+        const val KEY_DF_SDR2HDR = "pentas_df_sdr2hdr"
+        const val SYS_DF_GAME_CONTRAST = "df_game_contrast"
+        const val SYS_DF_SDR2HDR = "df_sdr2hdr"
         const val KEY_GPU_COMPOSITION = "disable_hw_overlays_apps"
         const val KEY_HENTAK = "pentas_hentak"
         const val KEY_HENTAK_SENS = "pentas_hentak_sens"

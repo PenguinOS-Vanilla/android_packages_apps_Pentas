@@ -83,6 +83,8 @@ data class PantauFrame(
     val processes: List<ProcessUsage>,
     val tickNs: Long,
     val seq: Int = 0,
+    val ioReadKbps: Long = 0L,
+    val ioWriteKbps: Long = 0L,
 )
 
 /**
@@ -478,6 +480,10 @@ class PantauClient @Inject constructor(
                 }
             }
 
+            // Storage I/O (`/proc/vmstat` via pantaud `mask::IO`, 0 when unsubscribed)
+            val ioReadKbps = buf.getInt(PantauLayout.OFF_IO_READ_KBPS).toLong() and 0xffffffffL
+            val ioWriteKbps = buf.getInt(PantauLayout.OFF_IO_WRITE_KBPS).toLong() and 0xffffffffL
+
             val s2 = buf.getInt(PantauLayout.HDR_SEQ)
             if (s1 == s2) {
                 val net = NetSnapshot(
@@ -527,7 +533,11 @@ class PantauClient @Inject constructor(
                     net = net,
                     tickMs = tickNs / 1_000_000L,
                 )
-                return PantauFrame(snap, net, fpsHist, curFps, fpsTaskId, fpsHead, procs, tickNs, s1)
+                return PantauFrame(
+                    snap, net, fpsHist, curFps, fpsTaskId, fpsHead, procs, tickNs, s1,
+                    ioReadKbps = ioReadKbps,
+                    ioWriteKbps = ioWriteKbps,
+                )
             }
         }
         return null
@@ -585,10 +595,11 @@ class PantauClient @Inject constructor(
         private const val WAKE_TIMEOUT_MS = 1200L
         private const val WAKE_BACKOFF_MS = 5000L
 
-        // Matches Rust `schema::mask::PANEL_HOME`
+        // Matches Rust `schema::mask::PANEL_HOME` and `schema::mask::IO`
         const val MASK_PANEL_HOME: Long =
             (1L shl 0) or (1L shl 1) or (1L shl 2) or (1L shl 3) or
             (1L shl 4) or (1L shl 5) or (1L shl 6) or (1L shl 7) or (1L shl 9)
+        const val MASK_IO: Long = 1L shl 11
 
         private fun clusterName(idx: Int, total: Int): String = when {
             total <= 1 -> "CPU"

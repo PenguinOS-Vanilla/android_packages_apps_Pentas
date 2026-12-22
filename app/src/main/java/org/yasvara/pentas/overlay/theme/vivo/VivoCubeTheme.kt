@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -106,11 +107,7 @@ class VivoCubeTheme @Inject constructor() : GamebarTheme {
     @Composable
     override fun Render(mode: Int, onLeft: Boolean, close: () -> Unit) {
         val o = LocalOverlay.current
-        val ctx = LocalContext.current
         val haptic = LocalHapticFeedback.current
-        val snap by o.bus.snapshot.collectAsState()
-        val fpsHistory by o.fps.realFpsHistory.collectAsState()
-        val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
         val pickerOpen by o.state.themePickerOpen
         val alpha = themePanelAlpha()
 
@@ -133,11 +130,13 @@ class VivoCubeTheme @Inject constructor() : GamebarTheme {
                     .padding(top = 16.dp, bottom = 10.dp, start = 4.dp, end = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val dockTabs = listOf(
-                    Triple("Perf", R.drawable.sym_speed, 0),
-                    Triple("Engine", R.drawable.sym_auto_awesome, 1),
-                    Triple("Tools", R.drawable.sym_videogame_asset, 2),
-                )
+                val dockTabs = remember {
+                    listOf(
+                        Triple("Perf", R.drawable.sym_speed, 0),
+                        Triple("Engine", R.drawable.sym_auto_awesome, 1),
+                        Triple("Tools", R.drawable.sym_videogame_asset, 2),
+                    )
+                }
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -209,8 +208,6 @@ class VivoCubeTheme @Inject constructor() : GamebarTheme {
             ) {
                 when (activeTab) {
                     0 -> VivoPerformancePanel(
-                        snap = snap,
-                        liveFps = liveFps,
                         tier = tier,
                         vivoGold = vivoGold,
                         onSelectTier = { idx ->
@@ -255,21 +252,13 @@ class VivoCubeTheme @Inject constructor() : GamebarTheme {
 
 @Composable
 private fun VivoPerformancePanel(
-    snap: org.yasvara.pentas.telemetry.TelemetrySnapshot,
-    liveFps: Int,
     tier: Int,
     vivoGold: Color,
     onSelectTier: (Int) -> Unit,
 ) {
     val o = LocalOverlay.current
     val haptic = LocalHapticFeedback.current
-    val (durVal, durUnit) = rememberSessionDuration(o.session.startElapsedMs)
     val level by o.brightness.level
-
-    val cpuGhz = if (snap.cpuFreqMaxKhz > 0L) String.format("%.1f", snap.cpuFreqMaxKhz / 1_000_000f) else "${snap.cpuUsageTotal}"
-    val cpuUnit = if (snap.cpuFreqMaxKhz > 0L) "GHz" else "%"
-    val gpuVal = if (snap.gpuFreqMhz > 0) "${snap.gpuFreqMhz}" else "${snap.gpuUsage}"
-    val gpuUnit = if (snap.gpuFreqMhz > 0) "MHz" else "%"
 
     val wifiTile = o.tiles.find("wifi")
     val mobileTile = o.tiles.find("mobile_data")
@@ -305,57 +294,7 @@ private fun VivoPerformancePanel(
                 }
             }
 
-            Column(Modifier.fillMaxWidth()) {
-                // Dual CPU / GPU Frequency Rings (morphing per mode!)
-                Row(
-                    Modifier.fillMaxWidth().height(86.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    VivoMorphingRing(
-                        title = "CPU",
-                        value = cpuGhz,
-                        unit = cpuUnit,
-                        fraction = (snap.cpuUsageTotal / 100f).coerceIn(0.15f, 1f),
-                        tier = tier,
-                        isCpu = true,
-                    )
-                    VivoMorphingRing(
-                        title = "GPU",
-                        value = gpuVal,
-                        unit = gpuUnit,
-                        fraction = (snap.gpuUsage / 100f).coerceIn(0.15f, 1f),
-                        tier = tier,
-                        isCpu = false,
-                    )
-                }
-
-                // 3-Column Telemetry Strip (Game duration | FPS | Battery remaining)
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Column(horizontalAlignment = Alignment.Start) {
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(durVal, style = num(12.sp, 600), color = Color.White)
-                            Text(durUnit, style = label(8.5.sp, 500), color = Color.White, modifier = Modifier.padding(start = 1.dp, bottom = 1.dp))
-                        }
-                        Text("Game duration", style = label(7.5.sp, 400), color = Color(0x99FFFFFF))
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text("$liveFps", style = num(12.sp, 600), color = Color.White)
-                            Text("fps", style = label(8.5.sp, 500), color = Color.White, modifier = Modifier.padding(start = 1.dp, bottom = 1.dp))
-                        }
-                        Text("FPS", style = label(7.5.sp, 400), color = Color(0x99FFFFFF))
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("${snap.batteryCapacity}%", style = num(12.sp, 600), color = Color.White)
-                        Text("Battery", style = label(7.5.sp, 400), color = Color(0x99FFFFFF))
-                    }
-                }
-            }
+            VivoTelemetryHeaderBlock(tier = tier)
         }
 
         Spacer(Modifier.height(6.dp))
@@ -438,21 +377,12 @@ private fun VivoPerformancePanel(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val rtt = snap.net.rttMs
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Network", style = label(11.5.sp, 550), color = Color.White)
-                    Text(
-                        if (rtt > 0) "$rtt" else "--",
-                        style = num(13.sp, 700),
-                        color = rttColor(rtt),
-                    )
-                    Text("ms", style = label(8.5.sp, 400), color = Color(0x99FFFFFF), modifier = Modifier.padding(bottom = 1.dp))
-                }
+                VivoNetworkPingReadout()
                 Text(
                     "Perf tuner",
                     style = label(10.5.sp, 600),
@@ -493,6 +423,87 @@ private fun VivoPerformancePanel(
     }
 }
 
+@Composable
+private fun VivoTelemetryHeaderBlock(tier: Int) {
+    val o = LocalOverlay.current
+    val snap by o.bus.snapshot.collectAsState()
+    val fpsHistory by o.fps.realFpsHistory.collectAsState()
+    val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
+    val (durVal, durUnit) = rememberSessionDuration(o.session.startElapsedMs)
+
+    val cpuGhz = if (snap.cpuFreqMaxKhz > 0L) String.format("%.1f", snap.cpuFreqMaxKhz / 1_000_000f) else "${snap.cpuUsageTotal}"
+    val cpuUnit = if (snap.cpuFreqMaxKhz > 0L) "GHz" else "%"
+    val gpuVal = if (snap.gpuFreqMhz > 0) "${snap.gpuFreqMhz}" else "${snap.gpuUsage}"
+    val gpuUnit = if (snap.gpuFreqMhz > 0) "MHz" else "%"
+
+    Column(Modifier.fillMaxWidth()) {
+        // Dual CPU / GPU Frequency Rings (morphing per mode!)
+        Row(
+            Modifier.fillMaxWidth().height(86.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            VivoMorphingRing(
+                title = "CPU",
+                value = cpuGhz,
+                unit = cpuUnit,
+                fraction = (snap.cpuUsageTotal / 100f).coerceIn(0.15f, 1f),
+                tier = tier,
+                isCpu = true,
+            )
+            VivoMorphingRing(
+                title = "GPU",
+                value = gpuVal,
+                unit = gpuUnit,
+                fraction = (snap.gpuUsage / 100f).coerceIn(0.15f, 1f),
+                tier = tier,
+                isCpu = false,
+            )
+        }
+
+        // 3-Column Telemetry Strip (Game duration | FPS | Battery remaining)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(horizontalAlignment = Alignment.Start) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(durVal, style = num(12.sp, 600), color = Color.White)
+                    Text(durUnit, style = label(8.5.sp, 500), color = Color.White, modifier = Modifier.padding(start = 1.dp, bottom = 1.dp))
+                }
+                Text("Game duration", style = label(7.5.sp, 400), color = Color(0x99FFFFFF))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("$liveFps", style = num(12.sp, 600), color = Color.White)
+                    Text("fps", style = label(8.5.sp, 500), color = Color.White, modifier = Modifier.padding(start = 1.dp, bottom = 1.dp))
+                }
+                Text("FPS", style = label(7.5.sp, 400), color = Color(0x99FFFFFF))
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("${snap.batteryCapacity}%", style = num(12.sp, 600), color = Color.White)
+                Text("Battery", style = label(7.5.sp, 400), color = Color(0x99FFFFFF))
+            }
+        }
+    }
+}
+
+@Composable
+private fun VivoNetworkPingReadout() {
+    val snap by LocalOverlay.current.bus.snapshot.collectAsState()
+    val rtt = snap.net.rttMs
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Network", style = label(11.5.sp, 550), color = Color.White)
+        Text(
+            if (rtt > 0) "$rtt" else "--",
+            style = num(13.sp, 700),
+            color = rttColor(rtt),
+        )
+        Text("ms", style = label(8.5.sp, 400), color = Color(0x99FFFFFF), modifier = Modifier.padding(bottom = 1.dp))
+    }
+}
+
 private fun onBrightness(o: org.yasvara.pentas.overlay.Overlay, fraction: Float) {
     o.brightness.set(fraction.coerceIn(0f, 1f))
 }
@@ -517,86 +528,114 @@ private fun VivoMorphingRing(
     }
 
     Box(Modifier.size(boxSize), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            val stroke = if (tier == 0) 2.5.dp.toPx() else 3.dp.toPx()
-            val pad = if (tier == 2) 6.dp.toPx() else 4.dp.toPx()
+        Spacer(
+            Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val cx = w / 2f
+                    val strokePx = if (tier == 0) 2.5.dp.toPx() else 3.dp.toPx()
+                    val pad = if (tier == 2) 6.dp.toPx() else 4.dp.toPx()
+                    val trackStroke = Stroke(strokePx)
+                    val arcStroke = Stroke(strokePx, cap = StrokeCap.Round)
+                    val arcTopLeft = Offset(pad, pad)
+                    val arcSize = Size(w - pad * 2, h - pad * 2)
+                    val ringRadius = (w / 2f) - pad
 
-            when (tier) {
-                0 -> {
-                    // Battery Saver: flat mint-green ring (`#7DDB89`) + bottom tick accent
-                    drawCircle(Color(0x287DDB89), radius = (w / 2f) - pad, style = Stroke(stroke))
-                    drawArc(
-                        brush = Brush.sweepGradient(listOf(Color(0xFF7DDB89), Color(0xFFC8F5CE), Color(0xFF7DDB89))),
-                        startAngle = 120f,
-                        sweepAngle = 300f * fraction,
-                        useCenter = false,
-                        topLeft = Offset(pad, pad),
-                        size = Size(w - pad * 2, h - pad * 2),
-                        style = Stroke(stroke, cap = StrokeCap.Round),
-                    )
-                }
-
-                1 -> {
-                    // Balanced: luminous sky-blue/cyan glowing orbital ring (`#92D5FF`) + 6 o'clock needle
-                    drawCircle(
-                        brush = Brush.radialGradient(
+                    val saverSweepBrush = if (tier == 0) {
+                        Brush.sweepGradient(listOf(Color(0xFF7DDB89), Color(0xFFC8F5CE), Color(0xFF7DDB89)))
+                    } else null
+                    val balGlowBrush = if (tier == 1) {
+                        Brush.radialGradient(
                             0.55f to Color.Transparent,
                             0.85f to Color(0x2E92D5FF),
                             1f to Color.Transparent,
-                        ),
-                    )
-                    drawCircle(Color(0x2492D5FF), radius = (w / 2f) - pad, style = Stroke(stroke))
-                    drawArc(
-                        color = Color(0xFF92D5FF),
-                        startAngle = 115f,
-                        sweepAngle = 310f * fraction,
-                        useCenter = false,
-                        topLeft = Offset(pad, pad),
-                        size = Size(w - pad * 2, h - pad * 2),
-                        style = Stroke(stroke, cap = StrokeCap.Round),
-                    )
-                    // 6 o'clock cyan tick needle
-                    drawLine(
-                        Color(0xFF92D5FF),
-                        Offset(cx, h - pad - 4.dp.toPx()),
-                        Offset(cx, h - pad + 2.dp.toPx()),
-                        strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                }
-
-                else -> {
-                    // Monster Mode: 3D-tilted amber-gold split energy torus (`#FFC72C` -> `#E6822C`)
-                    drawCircle(
-                        brush = Brush.radialGradient(
+                        )
+                    } else null
+                    val monsterGlowBrush = if (tier != 0 && tier != 1) {
+                        Brush.radialGradient(
                             0.45f to Color.Transparent,
                             0.80f to Color(0x36FFC72C),
                             1f to Color.Transparent,
-                        ),
-                    )
-                    rotate(degrees = if (isCpu) -16f else 16f) {
-                        drawOval(
-                            brush = Brush.linearGradient(listOf(Color(0xFFFFC72C), Color(0xFFE6822C))),
-                            topLeft = Offset(pad, pad + 5.dp.toPx()),
-                            size = Size(w - pad * 2, h - pad * 2 - 10.dp.toPx()),
-                            style = Stroke(width = 2.8.dp.toPx()),
                         )
+                    } else null
+                    val monsterTorusBrush = if (tier != 0 && tier != 1) {
+                        Brush.linearGradient(listOf(Color(0xFFFFC72C), Color(0xFFE6822C)))
+                    } else null
+                    val monsterOuterStroke = Stroke(width = 2.8.dp.toPx())
+                    val monsterInnerStroke = Stroke(width = 1.dp.toPx())
+                    val needleStart = Offset(cx, h - pad - 4.dp.toPx())
+                    val needleEnd = Offset(cx, h - pad + 2.dp.toPx())
+                    val needleW = 2.dp.toPx()
+                    val outerOvalTopLeft = Offset(pad, pad + 5.dp.toPx())
+                    val outerOvalSize = Size(w - pad * 2, h - pad * 2 - 10.dp.toPx())
+                    val innerOvalTopLeft = Offset(pad + 3.dp.toPx(), pad + 2.dp.toPx())
+                    val innerOvalSize = Size(w - pad * 2 - 6.dp.toPx(), h - pad * 2 - 4.dp.toPx())
+
+                    onDrawBehind {
+                        when (tier) {
+                            0 -> {
+                                // Battery Saver: flat mint-green ring (`#7DDB89`) + bottom tick accent
+                                drawCircle(Color(0x287DDB89), radius = ringRadius, style = trackStroke)
+                                drawArc(
+                                    brush = saverSweepBrush!!,
+                                    startAngle = 120f,
+                                    sweepAngle = 300f * fraction,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = arcStroke,
+                                )
+                            }
+
+                            1 -> {
+                                // Balanced: luminous sky-blue/cyan glowing orbital ring (`#92D5FF`) + 6 o'clock needle
+                                drawCircle(brush = balGlowBrush!!)
+                                drawCircle(Color(0x2492D5FF), radius = ringRadius, style = trackStroke)
+                                drawArc(
+                                    color = Color(0xFF92D5FF),
+                                    startAngle = 115f,
+                                    sweepAngle = 310f * fraction,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = arcStroke,
+                                )
+                                // 6 o'clock cyan tick needle
+                                drawLine(
+                                    Color(0xFF92D5FF),
+                                    needleStart,
+                                    needleEnd,
+                                    strokeWidth = needleW,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+
+                            else -> {
+                                // Monster Mode: 3D-tilted amber-gold split energy torus (`#FFC72C` -> `#E6822C`)
+                                drawCircle(brush = monsterGlowBrush!!)
+                                rotate(degrees = if (isCpu) -16f else 16f) {
+                                    drawOval(
+                                        brush = monsterTorusBrush!!,
+                                        topLeft = outerOvalTopLeft,
+                                        size = outerOvalSize,
+                                        style = monsterOuterStroke,
+                                    )
+                                }
+                                rotate(degrees = if (isCpu) 22f else -22f) {
+                                    drawOval(
+                                        color = Color(0x66FFC72C),
+                                        topLeft = innerOvalTopLeft,
+                                        size = innerOvalSize,
+                                        style = monsterInnerStroke,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    rotate(degrees = if (isCpu) 22f else -22f) {
-                        drawOval(
-                            color = Color(0x66FFC72C),
-                            topLeft = Offset(pad + 3.dp.toPx(), pad + 2.dp.toPx()),
-                            size = Size(w - pad * 2 - 6.dp.toPx(), h - pad * 2 - 4.dp.toPx()),
-                            style = Stroke(width = 1.dp.toPx()),
-                        )
-                    }
-                }
-            }
-        }
+                },
+        )
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(title, style = label(8.sp, 700), color = titleColor)
@@ -613,8 +652,11 @@ private fun VivoModeShiftBar(
     onSelectTier: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val pillColors = listOf(Color(0xFF7DDB89), Color(0xFF92D5FF), vivoGold)
-    val labels = listOf("Saver", "Balanced", "Monster")
+    val pillColors = remember(vivoGold) { listOf(Color(0xFF7DDB89), Color(0xFF92D5FF), vivoGold) }
+    val glowBrushes = remember(pillColors) {
+        pillColors.map { c -> Brush.verticalGradient(listOf(c.copy(alpha = 0.35f), Color.Transparent)) }
+    }
+    val labels = remember { listOf("Saver", "Balanced", "Monster") }
 
     Column(modifier) {
         Row(
@@ -662,11 +704,7 @@ private fun VivoModeShiftBar(
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(pillColors[idx].copy(alpha = 0.35f), Color.Transparent),
-                                    ),
-                                ),
+                                .background(glowBrushes[idx]),
                         )
                     }
                 }

@@ -76,8 +76,12 @@ fun Rail(close: () -> Unit) {
     val o = LocalOverlay.current
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
+    val panelOpen by o.widgets.panelOpen
     var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-    LaunchedEffect(Unit) { while (true) { now = android.os.SystemClock.elapsedRealtime(); delay(1000) } }
+    LaunchedEffect(panelOpen) {
+        if (!panelOpen) return@LaunchedEffect
+        while (true) { now = android.os.SystemClock.elapsedRealtime(); delay(1000) }
+    }
     val recording by o.state.recording
     val since by o.state.recordingSinceMs
     val paused by o.state.recordingPaused
@@ -162,12 +166,25 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
     val mode = o.session.mode
-    var apps by remember { mutableStateOf(emptyList<AppRef>()) }
+    val panelOpen by o.widgets.panelOpen
+    val shortcutsRev by o.shortcuts.revision.collectAsState()
+    var topRecent by remember { mutableStateOf(emptyList<AppRef>()) }
+    var pinned by remember { mutableStateOf(emptyList<AppRef>()) }
+    var overflow by remember { mutableStateOf(emptyList<AppRef>()) }
     var rev by remember { mutableLongStateOf(0) }
-    LaunchedEffect(rev, mode, o.pkg) { apps = o.shortcuts.load(mode, o.pkg, SHORTCUTS) }
+    var loadedOnce by remember { mutableStateOf(false) }
+
+    LaunchedEffect(panelOpen, shortcutsRev, rev, mode, o.pkg) {
+        if (!panelOpen && loadedOnce) return@LaunchedEffect
+        val loaded = o.shortcuts.loadRail(mode, o.pkg, topRecent = TOP_RECENT, slots = SHORTCUTS)
+        topRecent = loaded.recent
+        pinned = loaded.pinned
+        overflow = loaded.overflow
+        loadedOnce = true
+    }
 
     val reorder = rememberLinearReorderState(horizontal = false, gap = 6.dp)
-    val ids = remember(apps) { apps.map { it.packageName } }
+    val pinnedIds = remember(pinned) { pinned.map { it.packageName } }
     val scroll = rememberScrollState()
     val unpinThresholdPx = with(LocalDensity.current) { UNPIN_DRAG_DP.toPx() }
 
@@ -176,8 +193,23 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        apps.forEach { app ->
-            key(app.packageName) {
+        topRecent.forEach { app ->
+            key("recent_${app.packageName}") {
+                StaticShortcutIcon(app = app, showRecentDot = true, close = close)
+            }
+        }
+        if (topRecent.isNotEmpty() && (pinned.isNotEmpty() || overflow.isNotEmpty())) {
+            Box(
+                Modifier
+                    .padding(vertical = 1.dp)
+                    .width(18.dp)
+                    .height(2.dp)
+                    .clip(CircleShape)
+                    .background(cs.outlineVariant.copy(alpha = 0.7f)),
+            )
+        }
+        pinned.forEach { app ->
+            key("pinned_${app.packageName}") {
                 val view = LocalView.current
                 val bmp = remember(app.packageName) { app.icon?.toBitmap(96, 96)?.asImageBitmap() }
                 var iconBounds by remember(app.packageName) { mutableStateOf<android.graphics.Rect?>(null) }
@@ -193,10 +225,10 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
                         .floatingReorderItem(
                             state = reorder,
                             id = app.packageName,
-                            ids = ids,
+                            ids = pinnedIds,
                             shape = CircleShape,
-                            onSwap = { from, to -> apps = apps.moved(from, to) },
-                            onCommit = { o.shortcuts.setOrder(mode, apps.map { it.packageName }) },
+                            onSwap = { from, to -> pinned = pinned.moved(from, to) },
+                            onCommit = { o.shortcuts.reorderPinned(mode, pinned.map { it.packageName }) },
                             crossAxisThreshold = UNPIN_DRAG_DP,
                             onCrossAxisDrop = {
                                 o.shortcuts.unpin(mode, app.packageName)
@@ -215,6 +247,7 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
                         )
                         .clickable {
                             haptics.play(HapticToken.TapLight)
+                            o.shortcuts.recordLaunch(app.packageName)
                             openInWindow(app.packageName, iconBounds)
                             close()
                         },
@@ -230,8 +263,58 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
                 }
             }
         }
+        overflow.forEach { app ->
+            key("overflow_${app.packageName}") {
+                StaticShortcutIcon(app = app, showRecentDot = false, close = close)
+            }
+        }
     }
 }
 
+@Composable
+private fun StaticShortcutIcon(app: AppRef, showRecentDot: Boolean, close: () -> Unit) {
+    val o = LocalOverlay.current
+    val cs = MaterialTheme.colorScheme
+    val haptics = LocalPentasHaptics.current
+    val view = LocalView.current
+    val bmp = remember(app.packageName) { app.icon?.toBitmap(96, 96)?.asImageBitmap() }
+    var iconBounds by remember(app.packageName) { mutableStateOf<android.graphics.Rect?>(null) }
+
+    Box(
+        Modifier
+            .size(40.dp)
+            .onGloballyPositioned { iconBounds = screenBoundsOf(view, it) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable {
+                    haptics.play(HapticToken.TapLight)
+                    o.shortcuts.recordLaunch(app.packageName)
+                    openInWindow(app.packageName, iconBounds)
+                    close()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            bmp?.let { Image(it, app.label, Modifier.size(40.dp)) }
+        }
+        if (showRecentDot) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(cs.surface)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(cs.primary),
+            )
+        }
+    }
+}
+
+private const val TOP_RECENT = 2
 private const val SHORTCUTS = 20
 private val UNPIN_DRAG_DP = 38.dp

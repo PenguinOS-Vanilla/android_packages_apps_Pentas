@@ -17,6 +17,7 @@ import org.yasvara.pentas.overlay.Page
 import org.yasvara.pentas.overlay.TunerTab
 import org.yasvara.pentas.overlay.capture.ScreenshotUtil
 import org.yasvara.pentas.session.ActiveSessionStore
+import org.yasvara.pentas.session.SessionTweaks
 import org.yasvara.pentas.touch.GameTouchModeManager
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,6 +37,7 @@ class TileRegistry @Inject constructor(
     private val kelir: Kelir,
     private val luwes: Luwes,
     private val session: ActiveSessionStore,
+    private val tweaks: SessionTweaks,
 ) {
     private lateinit var all: List<TileAction>
     private var byId: Map<String, TileAction> = emptyMap()
@@ -109,7 +111,7 @@ class TileRegistry @Inject constructor(
             add(ToggleableTile("fast_touch", context.getString(R.string.tile_fast_touch), R.drawable.sym_bolt,
                 touch.fastResponse, touch::toggleFastResponse) { state.tuner(TunerTab.TOUCH) })
         }
-        add(DndTile("dnd", context.getString(R.string.tile_dnd), R.drawable.sym_do_not_disturb_on, context))
+        add(DndTile("dnd", context.getString(R.string.tile_dnd), R.drawable.sym_do_not_disturb_on, context, tweaks, appSettings))
 
         add(FixedActionTile("screenshot", context.getString(R.string.tile_screenshot), R.drawable.sym_screenshot) {
             ScreenshotUtil.takeScreenshot(context)

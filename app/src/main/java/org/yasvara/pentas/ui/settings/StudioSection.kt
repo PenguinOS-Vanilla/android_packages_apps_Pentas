@@ -96,7 +96,6 @@ private val BUILTIN_THEMES = listOf(
     ThemeCardMeta("yasvara", "Yasvara M3E", "Default", "320dp panel + 52dp rail, 4 live tiles, Material 3 Expressive.", Color(0xFF7DD3FC), R.drawable.ic_brand_yasvara),
     ThemeCardMeta("hyperos", "HyperOS Game Turbo", "1:1 Security V8", "Detached app dock, cyber-notch glow, neon FPS dial, 50-tick CPU/GPU bars & bare duotone grid.", Color(0xFF3482FF), R.drawable.ic_brand_hyperos),
     ThemeCardMeta("coloros", "ColorOS HyperBoost", "1:1 ColorOS 16", "Detached 60dp nav capsule, dual FPS & Ping dials, 3-mode HyperBoost pill & 3-col inverted tiles.", Color(0xFF64BD0B), R.drawable.ic_brand_coloros),
-    ThemeCardMeta("oxygenos", "OxygenOS Toolkit", "1:1 OP Gaming Core", "OnePlus Red 60dp capsule, OP Gaming Core dual dials, Hyper HDR & 3-col inverted glass tiles.", Color(0xFFEB493D), R.drawable.ic_brand_oxygenos),
     ThemeCardMeta("rog", "ROG Game Genie", "1:1 Cockpit", "4-mode fighter cockpit HUD, expandable Mode/Info deck, hex sliders, 6-seg CPU/GPU bars & 3x2 wings.", Color(0xFFFF0029), R.drawable.ic_brand_rog),
     ThemeCardMeta("vivo", "Vivo Game Cube", "1:1 Ultra Mode", "Two-card 62dp dock + 250dp panel, dual morphing CPU/GPU rings, ModeShiftBar & 3-col 46dp grid.", Color(0xFFFFCF44), R.drawable.ic_brand_vivo),
 )
@@ -128,7 +127,7 @@ private val STUDIO_TILE_CATALOG = listOf(
 
 /**
  * Flat Material 3 Expressive Dual-Mode Customization Studio:
- * - Mode 1: Gamebar (Live interactive preview + 6 Themes, 20 Pill styles, Material You Color, QS & Tools Editor)
+ * - Mode 1: Gamebar (Live interactive preview + 5 Themes, 20 Pill styles, Material You Color, QS & Tools Editor)
  * - Mode 2: Game Library (Vertical/Portrait & Horizontal/Landscape live preview + independent layout pickers)
  * Every Advanced section is collapsed by default so casual users are never overwhelmed.
  */
@@ -408,13 +407,13 @@ private fun GamebarLivePreviewFrame(
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val hasDetachedRail = themeId in listOf("hyperos", "yasvara", "coloros", "oxygenos", "vivo")
+                    val hasDetachedRail = themeId in listOf("hyperos", "yasvara", "coloros", "vivo")
                     val miniRail: @Composable () -> Unit = {
                         Column(
                             Modifier
-                                .width(if (themeId == "coloros" || themeId == "oxygenos") 22.dp else 20.dp)
+                                .width(if (themeId == "coloros") 22.dp else 20.dp)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(if (themeId == "coloros" || themeId == "oxygenos") 11.dp else 9.dp))
+                                .clip(RoundedCornerShape(if (themeId == "coloros") 11.dp else 9.dp))
                                 .background(cs.surfaceContainerHigh)
                                 .padding(vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -439,7 +438,6 @@ private fun GamebarLivePreviewFrame(
                                     when (themeId) {
                                         "hyperos" -> "ULTIMATE"
                                         "coloros" -> "HYPERBOOST"
-                                        "oxygenos" -> "OP CORE"
                                         "vivo" -> "CPU · GPU"
                                         else -> "PENTAS"
                                     },
@@ -455,7 +453,7 @@ private fun GamebarLivePreviewFrame(
                                 Text(
                                     when (themeId) {
                                         "hyperos" -> "Neon Dial · Wild Boost"
-                                        "coloros", "oxygenos" -> "FPS · Ping · Pro Gamer"
+                                        "coloros" -> "FPS · Ping · Pro Gamer"
                                         "vivo" -> "Dual Rings · Monster"
                                         else -> "FPS · CPU · GPU · RAM"
                                     },

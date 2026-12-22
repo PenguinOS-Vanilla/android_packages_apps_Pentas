@@ -122,6 +122,13 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/PentasTheme" />
 
+        <activity
+            android:name=".touch.TouchDebuggerActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
+            android:theme="@style/PentasTheme" />
+
         <!-- Bound by system_server once per session; not exported. -->
         <service
             android:name=".session.SessionService"

@@ -22,18 +22,9 @@ import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,8 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.ComposeView
@@ -58,6 +47,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.yasvara.pentas.overlay.capture.GameScreenshotUtil
 import org.yasvara.pentas.overlay.capture.ScreenshotUtil
@@ -66,8 +56,6 @@ import org.yasvara.pentas.overlay.handle.HandleTelemetry
 import org.yasvara.pentas.overlay.handle.HandleVisual
 import org.yasvara.pentas.overlay.handle.rememberHandleConfig
 import org.yasvara.pentas.overlay.theme.OverlayAnchor
-import org.yasvara.pentas.overlay.ui.Panel
-import org.yasvara.pentas.overlay.ui.Rail
 import org.yasvara.pentas.session.SidebarMode
 import org.yasvara.pentas.thermal.ThermalNodes
 import org.yasvara.pentas.thermal.ThermalProfiles
@@ -77,7 +65,6 @@ import org.yasvara.pentas.ui.kit.LocalPentasHaptics
 import org.yasvara.pentas.ui.kit.PentasHaptics
 import org.yasvara.pentas.ui.tuning.KelirCompare
 import org.yasvara.pentas.ui.tuning.LocalTunerPreview
-import org.yasvara.pentas.ui.tuning.TunerPreviewCard
 import org.yasvara.rekam.controls.HideFromCapture
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -108,24 +95,41 @@ class Sidebar @Inject constructor(
     private var handle: ComposeView? = null
     private var panel: ComposeView? = null
     private var scope: CoroutineScope? = null
+    private var sourcesJob: kotlinx.coroutines.Job? = null
     private var snapAnimator: ValueAnimator? = null
+
+    private data class PanelLayoutKey(
+        val focusable: Boolean,
+        val editWidgets: Boolean,
+        val left: Boolean,
+        val blurRadius: Int,
+        val touchable: Boolean,
+    )
+    private var lastLayoutKey: PanelLayoutKey? = null
 
     private val onLeft = mutableStateOf(false)
     private val idle = mutableStateOf(false)
     private val handlePressed = mutableStateOf(false)
     private val handleFloating = mutableStateOf(false)
+    private val panelOpen = mutableStateOf(false)
     private val closing = mutableStateOf(false)
     private var ignoreOutsideUntilMs = 0L
     private var mode = SidebarMode.MODE_NONE
     private var pkg: String? = null
 
     private val goIdle = Runnable { idle.value = true }
-    private val forceRemove = Runnable { removePanel() }
+    private val forceRemove = Runnable { hidePanel() }
+    private val prewarmPanel = Runnable {
+        if (pkg != null && panel == null && !panelOpen.value) {
+            ensurePanelAttached(visible = false)
+        }
+    }
 
     fun start(packageName: String, sessionMode: Int) {
-        removePanel()
+        destroyPanel()
         snapAnimator?.cancel(); snapAnimator = null
         scope?.cancel(); scope = null
+        main.removeCallbacks(prewarmPanel)
         pkg = packageName
         mode = sessionMode
         state.reset()
@@ -143,6 +147,7 @@ class Sidebar @Inject constructor(
         }
         setGestureLock(mode == SidebarMode.MODE_GAME && settings.lockBottomGesture)
         scheduleIdle()
+        main.postDelayed(prewarmPanel, PREWARM_DELAY_MS)
         GameScreenshotUtil.registerOverlay(hide = { setVisible(false) }, show = { setVisible(true) })
     }
 
@@ -154,11 +159,11 @@ class Sidebar @Inject constructor(
 
     fun end() {
         snapAnimator?.cancel(); snapAnimator = null
-        removePanel()
+        main.removeCallbacksAndMessages(null)
+        destroyPanel()
         handle?.let { runCatching { wm.removeViewImmediate(it) } }
         handle = null
         scope?.cancel(); scope = null
-        main.removeCallbacksAndMessages(null)
         setGestureLock(false)
         pkg = null
         mode = SidebarMode.MODE_NONE
@@ -166,13 +171,15 @@ class Sidebar @Inject constructor(
 
     fun onConfigurationChanged() {
         snapAnimator?.cancel(); snapAnimator = null
-        removePanel()
+        main.removeCallbacks(prewarmPanel)
+        destroyPanel()
         handleFloating.value = false
         handlePressed.value = false
         handleParams.y = handleParams.y.coerceIn(0, maxHandleY())
         dock()
         handle?.let { runCatching { wm.updateViewLayout(it, handleParams) } }
         overlay.widgets.onConfigurationChanged()
+        if (pkg != null) main.postDelayed(prewarmPanel, PREWARM_DELAY_MS)
     }
 
     private fun screenWidth() = wm.maximumWindowMetrics.bounds.width()
@@ -275,8 +282,8 @@ class Sidebar @Inject constructor(
 
     private fun setVisible(visible: Boolean) {
         val v = if (visible) View.VISIBLE else View.GONE
-        handle?.visibility = if (visible && panel != null) View.GONE else v
-        panel?.visibility = v
+        handle?.visibility = if (visible && panelOpen.value) View.GONE else v
+        panel?.visibility = if (visible && panelOpen.value) View.VISIBLE else View.GONE
         overlay.widgets.setVisible(visible)
     }
 
@@ -291,13 +298,17 @@ class Sidebar @Inject constructor(
         val pressed by handlePressed
         val floating by handleFloating
         val config = rememberHandleConfig(settings)
-        val snap by overlay.bus.snapshot.collectAsState()
-        val fpsList by overlay.fps.realFpsHistory.collectAsState()
-        val telemetry = HandleTelemetry(
-            fps = (fpsList.lastOrNull() ?: 60f).roundToInt(),
-            tempC = snap.cpuTempC,
-            batteryPct = snap.batteryCapacity,
-        )
+        val telemetry = if (config.style.category == "Telemetry") {
+            val snap by overlay.bus.snapshot.collectAsState()
+            val fpsList by overlay.fps.realFpsHistory.collectAsState()
+            HandleTelemetry(
+                fps = (fpsList.lastOrNull() ?: 60f).roundToInt(),
+                tempC = snap.cpuTempC,
+                batteryPct = snap.batteryCapacity,
+            )
+        } else {
+            DEFAULT_HANDLE_TELEMETRY
+        }
 
         val tapSlopPx = with(density) { 10.dp.toPx() }
         val openSwipePx = with(density) { 22.dp.toPx() }
@@ -413,62 +424,118 @@ class Sidebar @Inject constructor(
 
     // ── panel (multi-theme with SIDE_EDGE & BOTTOM_CENTER anchor) ───────
 
-    private fun showPanel() {
-        if (panel != null) return
-        closing.value = false
-        overlay.brightness.start()
-        overlay.fps.start()
-        overlay.bus.start()
-        overlay.media.start()
-        overlay.record.connect()
-        state.home()
-        val v = overlayView(context, settings) {
+    private fun ensurePanelAttached(visible: Boolean): ComposeView? {
+        val existing = panel
+        val v = existing ?: overlayView(context, settings) {
             CompositionLocalProvider(
                 LocalOverlay provides overlay,
                 LocalTunerPreview provides state.tunerPreview,
             ) { PanelWindow() }
+        }.also { created ->
+            created.setOnTouchListener { _, e ->
+                if (e.action == MotionEvent.ACTION_OUTSIDE &&
+                    panelOpen.value &&
+                    SystemClock.uptimeMillis() >= ignoreOutsideUntilMs &&
+                    !state.comparing.value &&
+                    !overlay.widgets.editing.value
+                ) close()
+                false
+            }
         }
-        ignoreOutsideUntilMs = SystemClock.uptimeMillis() + 350L
-        v.setOnTouchListener { _, e ->
-            if (e.action == MotionEvent.ACTION_OUTSIDE &&
-                SystemClock.uptimeMillis() >= ignoreOutsideUntilMs &&
-                !state.comparing.value &&
-                !overlay.widgets.editing.value
-            ) close()
-            false
-        }
-        panelParams.width = WindowManager.LayoutParams.MATCH_PARENT
-        panelParams.height = WindowManager.LayoutParams.MATCH_PARENT
-        panelParams.gravity = Gravity.CENTER
-        panelParams.x = 0
-        panelParams.y = 0
-        val blur = if (settings.enableWindowBlur) 32 else 0
-        panelParams.flags = panelParams.flags or
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-        if (blur > 0) {
-            panelParams.flags = panelParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            panelParams.blurBehindRadius = blur
+        val blur = if (visible && settings.enableWindowBlur) 32 else 0
+        applyPanelParams(
+            focusable = false,
+            editWidgets = false,
+            left = onLeft.value,
+            blurRadius = blur,
+            touchable = visible,
+        )
+        v.visibility = if (visible) View.VISIBLE else View.GONE
+        return runCatching {
+            if (existing == null || !v.isAttachedToWindow) {
+                wm.addView(v, panelParams)
+                panel = v
+            } else {
+                wm.updateViewLayout(v, panelParams)
+            }
+            v
+        }.getOrNull()
+    }
+
+    private fun applyPanelParams(
+        focusable: Boolean,
+        editWidgets: Boolean,
+        left: Boolean,
+        blurRadius: Int,
+        touchable: Boolean,
+    ): Boolean {
+        val key = PanelLayoutKey(focusable, editWidgets, left, blurRadius, touchable)
+        if (lastLayoutKey == key) return false
+        lastLayoutKey = key
+        val nf = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val nt = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val wo = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        val bb = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+        panelParams.flags = if (focusable) panelParams.flags and nf.inv() else panelParams.flags or nf
+        panelParams.flags = if (touchable) panelParams.flags and nt.inv() else panelParams.flags or nt
+        if (blurRadius > 0 && touchable) {
+            panelParams.flags = panelParams.flags or bb
+            panelParams.blurBehindRadius = blurRadius
         } else {
-            panelParams.flags = panelParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            panelParams.flags = panelParams.flags and bb.inv()
             panelParams.blurBehindRadius = 0
         }
-        runCatching {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
-            wm.addView(v, panelParams)
-            panel = v
-            overlay.widgets.panelOpen.value = true
-            handle?.visibility = View.GONE
-        }.onFailure {
-            overlay.widgets.panelOpen.value = false
-            releasePanelSources()
+        if (editWidgets) {
+            panelParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+            panelParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+            panelParams.gravity = Gravity.CENTER_VERTICAL or if (left) Gravity.START else Gravity.END
+            panelParams.x = 0
+            panelParams.y = 0
+            panelParams.flags = panelParams.flags and wo.inv()
+        } else {
+            panelParams.width = WindowManager.LayoutParams.MATCH_PARENT
+            panelParams.height = WindowManager.LayoutParams.MATCH_PARENT
+            panelParams.gravity = Gravity.CENTER
+            panelParams.x = 0
+            panelParams.y = 0
+            panelParams.flags = if (touchable) panelParams.flags or wo else panelParams.flags and wo.inv()
         }
+        return true
+    }
+
+    private fun showPanel() {
+        if (panelOpen.value) return
+        main.removeCallbacks(prewarmPanel)
+        main.removeCallbacks(forceRemove)
         main.removeCallbacks(goIdle)
+        closing.value = false
+        state.home()
+        ignoreOutsideUntilMs = SystemClock.uptimeMillis() + 350L
+        panelOpen.value = true
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+        val attached = ensurePanelAttached(visible = true)
+        if (attached == null) {
+            panelOpen.value = false
+            overlay.widgets.panelOpen.value = false
+            return
+        }
+        overlay.widgets.panelOpen.value = true
+        handle?.visibility = View.GONE
+        // Start all Binder/sysfs/media/recorder sources off the Main Thread so frame 0 of the
+        // opening spring animation never stalls on IPC.
+        sourcesJob?.cancel()
+        sourcesJob = scope?.launch(Dispatchers.IO) {
+            overlay.bus.start()
+            overlay.fps.start()
+            overlay.brightness.start()
+            overlay.media.start()
+            overlay.record.connect()
+        }
     }
 
     /** Animates the panel out; the delayed removal covers a frame clock that never ticks. */
     fun close() {
-        if (panel == null) return
+        if (!panelOpen.value) return
         if (!closing.value && settings.handleHaptics) {
             haptics.play(HapticToken.PanelDismiss)
         }
@@ -477,12 +544,53 @@ class Sidebar @Inject constructor(
         main.postDelayed(forceRemove, CLOSE_TIMEOUT_MS)
     }
 
-    private fun removePanel() {
+    /** Hides the panel while keeping the ComposeView warm (View.GONE drops the BLAST surface). */
+    private fun hidePanel() {
         main.removeCallbacks(forceRemove)
-        val v = panel ?: return
+        sourcesJob?.cancel(); sourcesJob = null
+        val wasOpen = panelOpen.value
+        panelOpen.value = false
+        closing.value = false
+        panel?.let { v ->
+            v.visibility = View.GONE
+            if (v.isAttachedToWindow && applyPanelParams(
+                    focusable = false,
+                    editWidgets = false,
+                    left = onLeft.value,
+                    blurRadius = 0,
+                    touchable = false,
+                )
+            ) {
+                runCatching { wm.updateViewLayout(v, panelParams) }
+            }
+        }
+        if (wasOpen) {
+            scope?.launch(Dispatchers.IO) { releasePanelSources() }
+        }
+        state.keyboard.value = false
+        state.reset()
+        overlay.widgets.editing.value = false
+        overlay.widgets.panelOpen.value = false
+        if (mode != SidebarMode.MODE_GAME) Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+        if (pkg != null) { handle?.visibility = View.VISIBLE; scheduleIdle() }
+    }
+
+    /** Tears down the panel ComposeView completely on session end or configuration change. */
+    private fun destroyPanel() {
+        main.removeCallbacks(forceRemove)
+        sourcesJob?.cancel(); sourcesJob = null
+        val wasOpen = panelOpen.value
+        panelOpen.value = false
+        closing.value = false
+        val v = panel
         panel = null
-        runCatching { wm.removeViewImmediate(v) }
-        releasePanelSources()
+        lastLayoutKey = null
+        if (v != null) {
+            runCatching { wm.removeViewImmediate(v) }
+        }
+        if (wasOpen) {
+            releasePanelSources()
+        }
         state.keyboard.value = false
         state.reset()
         overlay.widgets.editing.value = false
@@ -499,37 +607,18 @@ class Sidebar @Inject constructor(
         overlay.record.disconnect()
     }
 
-    private fun updatePanelLayout(focusable: Boolean, editWidgets: Boolean, bottomCockpit: Boolean, left: Boolean) {
+    private fun updatePanelLayout(focusable: Boolean, editWidgets: Boolean, blurRadius: Int, left: Boolean) {
         val v = panel ?: return
-        val nf = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        val wo = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-        val density = context.resources.displayMetrics.density
-        panelParams.flags = if (focusable) panelParams.flags and nf.inv() else panelParams.flags or nf
-        when {
-            editWidgets -> {
-                panelParams.width = WindowManager.LayoutParams.WRAP_CONTENT
-                panelParams.height = WindowManager.LayoutParams.WRAP_CONTENT
-                panelParams.gravity = Gravity.CENTER_VERTICAL or if (left) Gravity.START else Gravity.END
-                panelParams.x = 0
-                panelParams.y = 0
-                panelParams.flags = panelParams.flags and wo.inv()
-            }
-
-            else -> {
-                panelParams.width = WindowManager.LayoutParams.MATCH_PARENT
-                panelParams.height = WindowManager.LayoutParams.MATCH_PARENT
-                panelParams.gravity = Gravity.CENTER
-                panelParams.x = 0
-                panelParams.y = 0
-                panelParams.flags = panelParams.flags or wo
-            }
+        if (!panelOpen.value || !v.isAttachedToWindow) return
+        if (applyPanelParams(focusable, editWidgets, left, blurRadius, touchable = true)) {
+            runCatching { wm.updateViewLayout(v, panelParams) }
         }
-        runCatching { wm.updateViewLayout(v, panelParams) }
     }
 
     @Composable
     private fun PanelWindow() {
         HideFromCapture()
+        val open by panelOpen
         val left by onLeft
         val shut by closing
         val keyboard by state.keyboard
@@ -546,26 +635,35 @@ class Sidebar @Inject constructor(
             ignoreOutsideUntilMs = SystemClock.uptimeMillis() + 350L
             closing.value = false
         }
+        LaunchedEffect(open, page) {
+            if (open && page == Page.WIDGETS) {
+                // Defer WindowManager drag-hitbox activation until after the 200ms page slide
+                // finishes so Frame 1 of opening On-screen widgets never stalls on Binder IPC.
+                delay(220)
+                overlay.widgets.editing.value = true
+            } else {
+                overlay.widgets.editing.value = false
+            }
+        }
         val compactForEdit = editing && !comparing
         val blurEnabled by settings.enableWindowBlurState
-        LaunchedEffect(keyboard, compactForEdit, isBottomCockpit, left, blurEnabled) {
-            val radius = if (blurEnabled) 32 else 0
-            if (radius > 0) {
-                panelParams.flags = panelParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                panelParams.blurBehindRadius = radius
-            } else {
-                panelParams.flags = panelParams.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-                panelParams.blurBehindRadius = 0
-            }
-            updatePanelLayout(keyboard, compactForEdit, isBottomCockpit, left)
+        LaunchedEffect(open, keyboard, compactForEdit, isBottomCockpit, left, blurEnabled) {
+            if (!open) return@LaunchedEffect
+            val radius = if (blurEnabled && !compactForEdit) 32 else 0
+            updatePanelLayout(keyboard, compactForEdit, radius, left)
         }
         val slide = remember { Animatable(1f) }
-        LaunchedEffect(shut) {
-            if (shut) {
-                slide.animateTo(1f, spring(dampingRatio = 1f, stiffness = 1600f))
-                main.post { removePanel() }
-            } else {
-                slide.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 380f))
+        LaunchedEffect(open, shut) {
+            when {
+                !open -> slide.snapTo(1f)
+                shut -> {
+                    slide.animateTo(1f, PanelCloseSpring)
+                    main.post { hidePanel() }
+                }
+                else -> {
+                    slide.snapTo(1f)
+                    slide.animateTo(0f, PanelOpenSpring)
+                }
             }
         }
         val game = pkg
@@ -583,117 +681,30 @@ class Sidebar @Inject constructor(
         val targetHeight = maxScreenH.coerceAtMost(desiredHeightDp).dp
         val height by animateDpAsState(targetHeight, Kit.default(), label = "panelH")
 
-        val containerMod = if (isBottomCockpit) {
-            if (isLand) {
-                Modifier
-                    .graphicsLayer {
-                        translationY = slide.value * 64.dp.toPx()
-                        alpha = 1f - slide.value
-                    }
-                    .pointerInput(Unit) { detectTapGestures { } }
-            } else {
-                Modifier
-                    .graphicsLayer {
-                        translationX = slide.value * 120.dp.toPx() * if (left) -1 else 1
-                        alpha = 1f - slide.value
-                    }
-                    .pointerInput(Unit) { detectTapGestures { } }
-            }
-        } else {
-            Modifier
-                .padding(horizontal = 8.dp)
-                .height(height)
-                .graphicsLayer {
-                    translationX = slide.value * 120.dp.toPx() * if (left) -1 else 1
-                    alpha = 1f - slide.value
-                }
-                .pointerInput(Unit) { detectTapGestures { } }
-        }
-
-        @Composable
-        fun ThemeContent() {
+        PanelChrome(
+            isBottomCockpit = isBottomCockpit,
+            isLand = isLand,
+            onLeft = left,
+            compactForEdit = compactForEdit,
+            panelHeight = height,
+            slideProgress = { slide.value },
+            showPortraitTunerPreview = !isLand && page == Page.TUNER && state.tunerPreview.active != null,
+            tunerPreview = state.tunerPreview,
+            onOutsideTap = {
+                if (SystemClock.uptimeMillis() >= ignoreOutsideUntilMs) close()
+            },
+        ) {
             if (page == Page.HOME) {
                 activeTheme.Render(mode = mode, onLeft = left, close = ::close)
             } else {
-                // Shared Pentas sub-pages (Tuner, Widgets, Battery, Wi-Fi, BT, Record, Edit, Apps)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (left) {
-                        Rail(::close)
-                        Panel(mode)
-                        if (isLand && page == Page.TUNER) {
-                            TunerPreviewCard(state.tunerPreview, Modifier.width(308.dp))
-                        }
-                    } else {
-                        if (isLand && page == Page.TUNER) {
-                            TunerPreviewCard(state.tunerPreview, Modifier.width(308.dp))
-                        }
-                        Panel(mode)
-                        Rail(::close)
-                    }
-                }
-            }
-        }
-
-        if (compactForEdit) {
-            Box(containerMod) { ThemeContent() }
-        } else {
-            val scrimMod = if (isBottomCockpit) {
-                val scrimAlpha = (1f - slide.value).coerceIn(0f, 1f)
-                Modifier.drawBehind {
-                    val dark = androidx.compose.ui.graphics.Color(0xB3000000).copy(alpha = 0.70f * scrimAlpha)
-                    val clear = androidx.compose.ui.graphics.Color.Transparent
-                    val brush = when {
-                        isLand -> androidx.compose.ui.graphics.Brush.verticalGradient(
-                            0f to clear,
-                            0.42f to clear,
-                            0.78f to dark,
-                            1f to dark,
-                        )
-                        left -> androidx.compose.ui.graphics.Brush.horizontalGradient(
-                            0f to dark,
-                            0.36f to dark,
-                            0.78f to clear,
-                            1f to clear,
-                        )
-                        else -> androidx.compose.ui.graphics.Brush.horizontalGradient(
-                            0f to clear,
-                            0.22f to clear,
-                            0.64f to dark,
-                            1f to dark,
-                        )
-                    }
-                    drawRect(brush)
-                }
-            } else {
-                Modifier
-            }
-            Box(
-                Modifier.fillMaxSize().then(scrimMod).pointerInput(Unit) {
-                    detectTapGestures {
-                        if (SystemClock.uptimeMillis() >= ignoreOutsideUntilMs) close()
-                    }
-                },
-            ) {
-                val align = when {
-                    isBottomCockpit && isLand -> Alignment.BottomCenter
-                    left -> Alignment.CenterStart
-                    else -> Alignment.CenterEnd
-                }
-                Box(Modifier.align(align).then(containerMod)) { ThemeContent() }
-                if (!isLand && page == Page.TUNER && state.tunerPreview.active != null) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .pointerInput(Unit) { detectTapGestures { } },
-                    ) {
-                        TunerPreviewCard(state.tunerPreview, Modifier.width(320.dp))
-                    }
-                }
+                PanelSubpageContent(
+                    mode = mode,
+                    onLeft = left,
+                    isLand = isLand,
+                    page = page,
+                    tunerPreview = state.tunerPreview,
+                    onClose = ::close,
+                )
             }
         }
     }
@@ -702,7 +713,9 @@ class Sidebar @Inject constructor(
         const val KEY_GESTURE_LOCK = "pentas_gesture_lock"
         private const val CLOSE_TIMEOUT_MS = 500L
         private const val SNAP_MS = 240L
+        private const val PREWARM_DELAY_MS = 1200L
         private const val FULL_PANEL_DP = 388
         private const val COMPACT_HOME_DP = 330
+        private val DEFAULT_HANDLE_TELEMETRY = HandleTelemetry()
     }
 }

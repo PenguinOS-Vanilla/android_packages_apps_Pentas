@@ -15,6 +15,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.ComposeView
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,8 +51,9 @@ data class ProcessUsage(
  *
  * - Rendering is 100% native Rust NEON in `pantaud` SurfaceFlinger layers (zero Compose HUD windows,
  *   zero duplicate overlays!).
- * - Pre-mounts 5 zero-Compose, zero-draw [HudDragView] hitboxes ONCE on session start (strictly
- *   below Sidebar's panel in WindowManager Z-order so they NEVER block Sidebar scrolling/clicks!).
+ * - Lazily creates and attaches a zero-Compose, zero-draw [HudDragView] hitbox (or fallback
+ *   [ComposeView] when `pantaud` is absent) ONLY for widgets that are actually enabled, and cleanly
+ *   detaches/disposes the window as soon as a widget is disabled.
  * - When the sidebar is closed (or on `WidgetsPage`), unlocked floating widgets can be dragged
  *   smoothly at 120 Hz directly with `MotionEvent.rawX`/`rawY`.
  * - Quick-tapping the header of the floating `Processes` HUD cycles `All → Apps → Threads` live!
@@ -88,22 +90,13 @@ class WidgetOverlay @Inject constructor(
         val panelOpen: Boolean,
         val locked: Boolean,
         val miniAnchor: Int,
+        val collapsedMask: Int,
         val fieldMaskSum: Int,
         val configRev: Int,
     )
 
     fun start() {
         if (scope != null) return
-        // Pre-attach all 5 zero-draw drag hitboxes ONCE BEFORE Sidebar ever opens its panel so
-        // Sidebar's panel window ALWAYS stays strictly above every HUD drag handle in Z-order!
-        if (pantau.isNativeDaemonInstalled) {
-            Widget.entries.forEach { w ->
-                if (w !in views) {
-                    val (v, p) = createNativeDragHandle(w)
-                    runCatching { wm.addView(v, p) }
-                }
-            }
-        }
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope = s
         s.launch {
@@ -121,6 +114,7 @@ class WidgetOverlay @Inject constructor(
                     panelOpen = panelOpen.value,
                     locked = settings.lockPosition,
                     miniAnchor = settings.miniAnchor,
+                    collapsedMask = settings.collapsedMask,
                     fieldMaskSum = fsum,
                     configRev = configRev.intValue,
                 )
@@ -140,30 +134,40 @@ class WidgetOverlay @Inject constructor(
             if (fpsOn) { fpsOn = false; fps.dispose() }
 
             Widget.entries.forEach { w ->
-                val (v, p) = views[w] ?: createNativeDragHandle(w).also { (nv, np) ->
-                    runCatching { wm.addView(nv, np) }
+                if (w !in k.enabled) {
+                    detachWidget(w)
+                    return@forEach
+                }
+                if (w in views && views[w]?.first !is HudDragView) {
+                    detachWidget(w)
                 }
                 val isTopDockedMini = (w == Widget.MINI && settings.miniAnchor != 3)
                 // Active when widget is enabled and EITHER editing in WidgetsPage OR unlocked with
                 // sidebar closed (except top-docked Mini so notification pull-down stays free).
-                val active = w in k.enabled && (k.edit || (!k.panelOpen && !k.locked && !isTopDockedMini))
+                val active = k.edit || (!k.panelOpen && !k.locked && !isTopDockedMini)
+                val existing = views[w]
                 if (!active) {
-                    v.visibility = View.GONE
-                    p.width = 0
-                    p.height = 0
-                    p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                    (v as? HudDragView)?.setHighlight(false, isTopDockedMini)
-                } else {
-                    val (wPx, hPx) = nativeWidgetSizePx(w)
-                    val (wx, wy) = nativeWidgetPosPx(w, wPx, hPx)
-                    p.width = wPx
-                    p.height = hPx
-                    p.x = wx
-                    p.y = wy
-                    p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                    v.visibility = View.VISIBLE
-                    (v as? HudDragView)?.setHighlight(k.edit, isTopDockedMini)
+                    if (existing != null) {
+                        val (v, p) = existing
+                        v.visibility = View.GONE
+                        p.width = 0
+                        p.height = 0
+                        p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        (v as? HudDragView)?.setHighlight(false, isTopDockedMini)
+                        if (v.isAttachedToWindow) runCatching { wm.updateViewLayout(v, p) }
+                    }
+                    return@forEach
                 }
+                val (v, p) = existing ?: createNativeDragHandle(w)
+                val (wPx, hPx) = nativeWidgetSizePx(w)
+                val (wx, wy) = nativeWidgetPosPx(w, wPx, hPx)
+                p.width = wPx
+                p.height = hPx
+                p.x = wx
+                p.y = wy
+                p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                v.visibility = View.VISIBLE
+                (v as? HudDragView)?.setHighlight(k.edit, isTopDockedMini)
                 if (v.isAttachedToWindow) {
                     runCatching { wm.updateViewLayout(v, p) }
                 } else {
@@ -178,54 +182,63 @@ class WidgetOverlay @Inject constructor(
         if (any != busOn) { busOn = any; if (any) bus.start() else bus.stop() }
         if (k.needFps != fpsOn) { fpsOn = k.needFps; if (k.needFps) fps.start() else fps.dispose() }
         Widget.entries.forEach { w ->
-            val existing = views[w]
             if (w !in k.enabled) {
-                existing?.let { (v, _) -> runCatching { wm.removeViewImmediate(v) } }
-                views.remove(w)
+                detachWidget(w)
                 return@forEach
             }
-            val (v, p) = existing ?: createFallback(w)
+            if (views[w]?.first is HudDragView) {
+                detachWidget(w)
+            }
+            val (v, p) = views[w] ?: createFallback(w)
             val touchable = k.edit || (!k.panelOpen && !k.locked)
             val flags = p.flags
             p.flags = if (touchable) flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             else flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            v.visibility = View.VISIBLE
             if (v.isAttachedToWindow) runCatching { wm.updateViewLayout(v, p) } else runCatching { wm.addView(v, p) }
         }
     }
 
     /** Matches exact pixel dimensions computed by Rust `core/src/hud/layout.rs`. */
-    private fun nativeWidgetSizePx(w: Widget): Pair<Int, Int> = when (w) {
-        Widget.CLASSIC -> {
-            var rows = 0
-            if (settings.shows(w, Field.CPU)) rows++
-            if (settings.shows(w, Field.GPU)) rows++
-            if (settings.shows(w, Field.RAM)) rows++
-            if (settings.shows(w, Field.NET)) rows++
-            if (settings.shows(w, Field.POWER)) rows++
-            val bigH = if (settings.shows(w, Field.FPS)) 64 else 0
-            368 to (40 + bigH + rows * 38).coerceAtLeast(76)
+    private fun nativeWidgetSizePx(w: Widget): Pair<Int, Int> {
+        if (settings.isCollapsed(w)) {
+            return when (w) {
+                Widget.CLASSIC -> {
+                val rings = (if (settings.shows(w, Field.CPU)) 1 else 0) +
+                    (if (settings.shows(w, Field.GPU)) 1 else 0) +
+                    (if (settings.shows(w, Field.BATTERY) || settings.shows(w, Field.TEMP) || settings.shows(w, Field.POWER)) 1 else 0)
+                (24 + rings.coerceAtLeast(1) * 76).coerceAtLeast(100) to 96
+            }
+                Widget.PROCESSES -> 228 to 44
+                Widget.TEMP -> 124 to 44
+                Widget.NETWORK -> 204 to 44
+                Widget.MINI -> 144 to 36
+            }
         }
-        Widget.MINI -> {
-            var px = 36
-            if (settings.shows(w, Field.FPS)) px += 52
-            if (settings.shows(w, Field.CPU)) px += 66
-            if (settings.shows(w, Field.GPU)) px += 66
-            if (settings.shows(w, Field.TEMP)) px += 46
-            if (settings.shows(w, Field.POWER)) px += 62
-            if (settings.shows(w, Field.RAM)) px += 72
-            if (settings.shows(w, Field.NET)) px += 82
-            if (settings.shows(w, Field.BATTERY)) px += 52
-            px.coerceIn(144, 760) to 54
+        return when (w) {
+            Widget.CLASSIC -> 298 to 268
+            Widget.MINI -> {
+                var px = 32
+                if (settings.shows(w, Field.FPS)) px += 58
+                if (settings.shows(w, Field.CPU)) px += 66
+                if (settings.shows(w, Field.GPU)) px += 66
+                if (settings.shows(w, Field.TEMP)) px += 58
+                if (settings.shows(w, Field.POWER)) px += 66
+                if (settings.shows(w, Field.RAM)) px += 74
+                if (settings.shows(w, Field.NET)) px += 76
+                if (settings.shows(w, Field.BATTERY)) px += 68
+                px.coerceIn(96, 820) to 36
+            }
+            Widget.PROCESSES -> 304 to 244
+            Widget.TEMP -> {
+                var cells = 0
+                if (settings.shows(w, Field.CPU)) cells++
+                if (settings.shows(w, Field.GPU)) cells++
+                if (settings.shows(w, Field.BATTERY)) cells++
+                (44 + cells.coerceAtLeast(1) * 144).coerceAtMost(520) to 64
+            }
+            Widget.NETWORK -> 440 to 214
         }
-        Widget.PROCESSES -> 440 to 346
-        Widget.TEMP -> {
-            var cells = 0
-            if (settings.shows(w, Field.CPU)) cells++
-            if (settings.shows(w, Field.GPU)) cells++
-            if (settings.shows(w, Field.BATTERY)) cells++
-            (44 + cells.coerceAtLeast(1) * 144).coerceAtMost(520) to 64
-        }
-        Widget.NETWORK -> 440 to 214
     }
 
     /** Matches exact screen position computed by Rust `core/src/hud/layout.rs`. */
@@ -247,6 +260,7 @@ class WidgetOverlay @Inject constructor(
 
     /** Cycles floating `Processes` HUD mode on header tap: `All` → `Apps` → `Threads` → `All`. */
     private fun cycleProcessesMode() {
+        settings.procScroll = 0
         val sys = settings.shows(Widget.PROCESSES, Field.SYSTEM)
         val thr = settings.shows(Widget.PROCESSES, Field.THREADS)
         when {
@@ -278,10 +292,14 @@ class WidgetOverlay @Inject constructor(
         val v = HudDragView(context).apply { visibility = View.GONE }
         var downRawX = 0f
         var downRawY = 0f
+        var downLocalX = 0f
         var downLocalY = 0f
         var origX = 0
         var origY = 0
         var dragged = false
+        var scrollingList = false
+        var origScroll = 0
+        var lastTapMs = 0L
         v.setOnTouchListener { _, ev ->
             val bounds = wm.maximumWindowMetrics.bounds
             val maxX = (bounds.width() - p.width).coerceAtLeast(0)
@@ -290,20 +308,36 @@ class WidgetOverlay @Inject constructor(
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = ev.rawX
                     downRawY = ev.rawY
+                    downLocalX = ev.x
                     downLocalY = ev.y
                     origX = p.x
                     origY = p.y
+                    origScroll = settings.procScroll
                     dragged = false
+                    scrollingList = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (ev.rawX - downRawX).toInt()
                     val dy = (ev.rawY - downRawY).toInt()
-                    if (!dragged && (abs(dx) > 6 || abs(dy) > 6)) {
-                        dragged = true
-                        haptics.play(HapticToken.ThumbGrab)
+                    val canScrollProcs = w == Widget.PROCESSES && !settings.isCollapsed(w) && downLocalY > 42f
+                    if (!dragged && !scrollingList && (abs(dx) > 14 || abs(dy) > 14)) {
+                        if (canScrollProcs && abs(dy) >= abs(dx)) {
+                            scrollingList = true
+                        } else {
+                            dragged = true
+                            haptics.play(HapticToken.ThumbGrab)
+                        }
                     }
-                    if (dragged) {
+                    if (scrollingList) {
+                        // Drag up = scroll down (higher row offset); 22 px per row step.
+                        val rowDelta = (-dy) / 22
+                        val nextScroll = (origScroll + rowDelta).coerceIn(0, 24)
+                        if (nextScroll != settings.procScroll) {
+                            settings.procScroll = nextScroll
+                            haptics.play(HapticToken.ChipSelect)
+                        }
+                    } else if (dragged) {
                         val nx = (origX + dx).coerceIn(0, maxX)
                         val ny = (origY + dy).coerceIn(0, maxY)
                         if (nx != p.x || ny != p.y) {
@@ -316,16 +350,45 @@ class WidgetOverlay @Inject constructor(
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (dragged) {
+                    if (scrollingList) {
+                        // Scroll gesture complete — do not move or toggle widget.
+                    } else if (dragged) {
                         haptics.play(HapticToken.EdgeSnap)
                         settings.savePosition(w, p.x, p.y)
-                    } else if (ev.actionMasked == MotionEvent.ACTION_UP &&
-                        w == Widget.PROCESSES &&
-                        downLocalY <= 68f
-                    ) {
-                        // Direct tap on `Processes · All / Apps / Threads` header cycles mode live!
-                        haptics.play(HapticToken.ChipSelect)
-                        cycleProcessesMode()
+                    } else if (ev.actionMasked == MotionEvent.ACTION_UP && w != Widget.MINI) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        val isDoubleTap = (now - lastTapMs) <= 280L
+                        lastTapMs = now
+                        val collapsed = settings.isCollapsed(w)
+                        val tappedClassic = w == Widget.CLASSIC
+                        val tappedMinCorner = !collapsed && downLocalX >= (p.width - 72).coerceAtLeast(0) && downLocalY <= 48f
+                        when {
+                            tappedClassic -> {
+                                // Scene-style 1-tap anywhere on Classic smoothly morphs horizontal 3-ring ↔ expanded table!
+                                haptics.play(HapticToken.ChipSelect)
+                                settings.setCollapsed(w, !collapsed)
+                            }
+                            collapsed -> {
+                                // Single-tap on a minimized pill expands it back immediately.
+                                haptics.play(HapticToken.ChipSelect)
+                                settings.setCollapsed(w, false)
+                            }
+                            w == Widget.PROCESSES && downLocalY <= 44f -> {
+                                // Interactive Processes header zones:
+                                // Left (<92px) = Mode (All/Apps/Thr), Mid (92..232px) = Sort (CPU/RAM/A-Z + ASC/DESC), Right (>=232px) = Minimize
+                                haptics.play(HapticToken.ChipSelect)
+                                when {
+                                    downLocalX >= 232f -> settings.setCollapsed(w, true)
+                                    downLocalX >= 92f -> settings.cycleProcSort()
+                                    else -> cycleProcessesMode()
+                                }
+                            }
+                            tappedMinCorner || isDoubleTap -> {
+                                // Tap top-right `-` cue or double-tap anywhere to minimize!
+                                haptics.play(HapticToken.ChipSelect)
+                                settings.setCollapsed(w, true)
+                            }
+                        }
                     }
                     true
                 }
@@ -356,8 +419,17 @@ class WidgetOverlay @Inject constructor(
         return (v to p).also { views[w] = it }
     }
 
+    private fun detachView(v: View) {
+        runCatching { wm.removeViewImmediate(v) }
+        (v as? ComposeView)?.disposeComposition()
+    }
+
+    private fun detachWidget(w: Widget) {
+        views.remove(w)?.let { (v, _) -> detachView(v) }
+    }
+
     private fun removeAllViews() {
-        views.values.forEach { (v, _) -> runCatching { wm.removeViewImmediate(v) } }
+        views.values.forEach { (v, _) -> detachView(v) }
         views.clear()
     }
 

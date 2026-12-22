@@ -7,6 +7,7 @@ package org.yasvara.pentas.overlay.ui
 import android.content.ContentResolver
 import android.os.UserHandle
 import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,13 +25,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -40,11 +45,15 @@ import org.yasvara.pentas.thermal.KernelNodeIO
 import org.yasvara.pentas.thermal.ThermalNodes
 import org.yasvara.pentas.thermal.ThermalProfiles
 import org.yasvara.pentas.ui.kit.Block
+import org.yasvara.pentas.ui.kit.Kit
 import org.yasvara.pentas.ui.kit.SettingRow
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.kit.num
 import java.io.File
 import kotlin.math.abs
+
+private fun tnum(size: TextUnit, weight: Int = 600) =
+    num(size, weight).copy(fontFeatureSettings = "tnum")
 
 private data class Pack(
     val capacity: Int,
@@ -77,10 +86,13 @@ private fun uevent(dir: String): Map<String, String> = runCatching {
 /** The gauge reports "unsupported" as a large negative sentinel; reject out-of-band values. */
 private fun Map<String, String>.num(k: String, sane: LongRange) = this[k]?.trim()?.toLongOrNull()?.takeIf { it in sane }
 
-private fun readPack(cr: ContentResolver): Pack {
+private fun readPack(cr: ContentResolver, hasBypass: Boolean): Pack {
     val b = uevent("battery")
     val u = uevent("usb")
-    val state = KernelNodeIO.read(ThermalNodes.BYPASS_STATE)?.trim()?.split(' ')?.mapNotNull { it.toIntOrNull() }.orEmpty()
+    val usbOnline = u["ONLINE"]?.trim() == "1"
+    val state = if (hasBypass) {
+        KernelNodeIO.read(ThermalNodes.BYPASS_STATE)?.trim()?.split(' ')?.mapNotNull { it.toIntOrNull() }.orEmpty()
+    } else emptyList()
     return Pack(
         capacity = b["CAPACITY"]?.trim()?.toIntOrNull() ?: 0,
         currentUa = -(b.num("CURRENT_NOW", -60_000_000L..60_000_000L) ?: 0L),
@@ -90,13 +102,13 @@ private fun readPack(cr: ContentResolver): Pack {
         full = b.num("CHARGE_FULL", 0L..20_000_000L) ?: 0L,
         design = b.num("CHARGE_FULL_DESIGN", 0L..20_000_000L) ?: 0L,
         cycles = b["CYCLE_COUNT"]?.trim()?.toIntOrNull() ?: 0,
-        adapter = if (u["ONLINE"]?.trim() == "1") "%s · %.1f V".format(u["TYPE"] ?: "USB", (u.num("VOLTAGE_NOW", 0L..25_000_000L) ?: 0L) / 1e6) else null,
-        bypassMode = if (!KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE)) ThermalNodes.BYPASS_MODE_OFF
+        adapter = if (usbOnline) "%s · %.1f V".format(u["TYPE"] ?: "USB", (u.num("VOLTAGE_NOW", 0L..25_000_000L) ?: 0L) / 1e6) else null,
+        bypassMode = if (!hasBypass) ThermalNodes.BYPASS_MODE_OFF
             else Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT),
         bypassState = state.getOrElse(0) { 0 },
         bypassDrainMa = state.getOrElse(1) { 0 },
-        cpDieC = if (u["ONLINE"]?.trim() == "1") KernelNodeIO.readInt(ThermalNodes.CP_TDIE)?.takeIf { it in 1..150 } else null,
-        cpFswKhz = if (u["ONLINE"]?.trim() == "1") KernelNodeIO.readInt(ThermalNodes.CP_FSW)?.takeIf { it in 100..2000 } else null,
+        cpDieC = if (usbOnline) KernelNodeIO.readInt(ThermalNodes.CP_TDIE)?.takeIf { it in 1..150 } else null,
+        cpFswKhz = if (usbOnline) KernelNodeIO.readInt(ThermalNodes.CP_FSW)?.takeIf { it in 100..2000 } else null,
     )
 }
 
@@ -107,25 +119,42 @@ fun BatteryPage() {
     var pack by remember { mutableStateOf<Pack?>(null) }
     var flow by remember { mutableStateOf(listOf<Float>()) }
     LaunchedEffect(Unit) {
+        val hasBypass = withContext(Dispatchers.IO) { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
         while (true) {
-            val p = withContext(Dispatchers.IO) { readPack(cr) }
+            val p = withContext(Dispatchers.IO) { readPack(cr, hasBypass) }
             pack = p
-            flow = (flow + if (p.charging) p.watts else -p.watts).takeLast(90)
+            val signedW = if (p.watts < 0.005f) 0f else if (p.charging) p.watts else -p.watts
+            flow = (flow + signedW).takeLast(90)
             delay(1000)
         }
     }
     SubPage("Battery") {
         val p = pack ?: return@SubPage
+        val displayW = if (p.watts < 0.005f) 0f else p.watts
+        val sign = when {
+            abs(p.currentUa) < 60_000 || displayW == 0f -> ""
+            p.charging -> "+"
+            else -> "−"
+        }
         Block(padding = 12.dp) {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${p.capacity}%", style = num(30.sp, 620), color = if (p.charging) cs.primary else cs.onSurface)
-                Column(Modifier.padding(bottom = 4.dp)) {
-                    Text("%s%.2f W".format(if (abs(p.currentUa) < 60_000) "" else if (p.charging) "+" else "−", p.watts),
-                        style = num(13.sp, 600), color = cs.onSurface)
-                    Text("%.2f A · %.2f V".format(abs(p.currentUa) / 1e6, p.voltageUv / 1e6), style = num(11.sp, 500), color = cs.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${p.capacity}%", style = tnum(30.sp, 620), color = if (p.charging) cs.primary else cs.onSurface)
+                Column(Modifier.padding(bottom = 3.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        "%s%.2f W".format(sign, displayW),
+                        style = tnum(13.sp, 600),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "%.2f A · %.2f V".format(abs(p.currentUa) / 1e6, p.voltageUv / 1e6),
+                        style = tnum(11.sp, 500),
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(Kit.Gap)) {
                 Chip("Cell", "%.1f°".format(p.cellC), p.cellC >= 42f, Modifier.weight(1f))
                 Chip("Board", "%.1f°".format(p.boardC), false, Modifier.weight(1f))
                 Chip("Health", "%.0f%%".format(p.health), p.health in 0.1f..80f, Modifier.weight(1f))
@@ -168,13 +197,18 @@ fun BatteryPage() {
 @Composable
 private fun Chip(name: String, value: String, warn: Boolean, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(if (warn) cs.errorContainer else cs.surfaceContainerHigh, Kit.fast(), label = "chipBg")
+    val fg by animateColorAsState(if (warn) cs.onErrorContainer else cs.onSurface, Kit.fast(), label = "chipFg")
     Column(
-        modifier.clip(RoundedCornerShape(12.dp)).background(if (warn) cs.errorContainer else cs.surfaceContainerHigh)
-            .padding(vertical = 6.dp),
-        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(value, style = num(13.sp, 620), color = if (warn) cs.onErrorContainer else cs.onSurface)
-        Text(name, style = label(10.sp), color = cs.onSurfaceVariant)
+        Text(value, style = tnum(13.sp, 620), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(name, style = label(10.sp), color = if (warn) fg.copy(alpha = 0.8f) else cs.onSurfaceVariant, maxLines = 1)
     }
 }
 
@@ -182,17 +216,23 @@ private fun Chip(name: String, value: String, warn: Boolean, modifier: Modifier)
 @Composable
 private fun PowerFlow(history: List<Float>) {
     val cs = MaterialTheme.colorScheme
-    Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+    val path = remember { Path() }
+    Canvas(Modifier.fillMaxWidth().height(64.dp).padding(vertical = 2.dp)) {
         val mid = size.height / 2
         drawLine(cs.outlineVariant, Offset(0f, mid), Offset(size.width, mid), 1.dp.toPx())
         if (history.size < 2) return@Canvas
         val peak = history.maxOf { abs(it) }.coerceAtLeast(0.5f)
         val dx = size.width / (history.size - 1)
-        val path = Path()
+        val padY = 3.dp.toPx()
+        path.reset()
         history.forEachIndexed { i, v ->
-            val y = mid - v / peak * (mid - 3.dp.toPx())
+            val y = mid - v / peak * (mid - padY)
             if (i == 0) path.moveTo(0f, y) else path.lineTo(i * dx, y)
         }
-        drawPath(path, if (history.last() >= 0) cs.primary else cs.tertiary, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(
+            path,
+            if (history.last() >= 0f) cs.primary else cs.tertiary,
+            style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
     }
 }

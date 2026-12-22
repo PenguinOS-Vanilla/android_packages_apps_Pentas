@@ -104,7 +104,50 @@ class RateMeterTest {
         meter.feedSteady(hz = 480, durationMs = 1000)
         meter.reset()
         assertEquals(0, meter.peakHz)
+        assertEquals(0f, meter.jitterMs, 1e-6f)
+        assertEquals(0f, meter.maxSpikeMs, 1e-6f)
         meter.update(2000)
         assertEquals(0, meter.averageHz)
+    }
+
+    @Test
+    fun subMsHighRatesMeasure720_960_1920Hz() {
+        for (targetHz in listOf(720, 960, 1000, 1920)) {
+            val meter = RateMeter()
+            val periodNs = 1_000_000_000L / targetHz
+            val durationNs = 1_500_000_000L
+            meter.reset()
+            var tNs = 0L
+            while (tNs <= durationNs) {
+                meter.addSampleNanos(tNs)
+                tNs += periodNs
+            }
+            meter.updateNanos(durationNs)
+            val tol = (targetHz * 0.03).toInt()
+            assertTrue("target=$targetHz avg=${meter.averageHz}", meter.averageHz in (targetHz - tol)..(targetHz + tol))
+            assertTrue("target=$targetHz instant=${meter.instantHz}", meter.instantHz in (targetHz - tol)..(targetHz + tol))
+            assertTrue("target=$targetHz jitter=${meter.jitterMs}", meter.jitterMs < 0.05f)
+        }
+    }
+
+    @Test
+    fun jitterAndMaxSpikeDetected() {
+        val meter = RateMeter()
+        meter.reset()
+        // Steady 2 ms intervals with a single 14.5 ms spike
+        var tNs = 0L
+        repeat(20) {
+            meter.addSampleNanos(tNs)
+            tNs += 2_000_000L
+        }
+        tNs += 12_500_000L // total delta = 14.5 ms
+        meter.addSampleNanos(tNs)
+        repeat(10) {
+            tNs += 2_000_000L
+            meter.addSampleNanos(tNs)
+        }
+        meter.updateNanos(tNs)
+        assertEquals(14.5f, meter.maxSpikeMs, 0.05f)
+        assertTrue("jitter=${meter.jitterMs}", meter.jitterMs > 1.0f)
     }
 }

@@ -55,7 +55,6 @@ object PentasColorResolver {
     fun signatureSeedFor(themeId: String): Color = when (themeId) {
         "hyperos" -> Color(0xFF3482FF)
         "coloros" -> Color(0xFF64BD0B)
-        "oxygenos" -> Color(0xFFEB493D)
         "rog" -> Color(0xFFFF0029)
         "vivo" -> Color(0xFFFFCF44)
         else -> Color(0xFF7DD3FC)

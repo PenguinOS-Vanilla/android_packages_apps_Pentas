@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +70,9 @@ import org.yasvara.pentas.overlay.handle.rememberHandleConfig
 import org.yasvara.pentas.overlay.tiles.TileAction
 import org.yasvara.pentas.overlay.tiles.TileRegistry
 import org.yasvara.pentas.overlay.tiles.tilePainter
+import org.yasvara.pentas.overlay.ui.monitor.MonitorMetric
+import org.yasvara.pentas.overlay.ui.monitor.MonitorSlotState
+import org.yasvara.pentas.overlay.ui.monitor.rememberMonitorSlotState
 import org.yasvara.pentas.ui.kit.Block
 import org.yasvara.pentas.ui.kit.Glyph
 import org.yasvara.pentas.ui.kit.HapticToken
@@ -100,6 +104,7 @@ private enum class EditTab(val title: String) {
 fun EditPage() {
     val o = LocalOverlay.current
     val haptics = LocalPentasHaptics.current
+    val monitorSlots = rememberMonitorSlotState()
     var tab by remember { mutableStateOf(EditTab.TILES) }
 
     Column(
@@ -114,7 +119,10 @@ fun EditPage() {
                 RoundButton(R.drawable.sym_restart_alt, "Reset", onClick = {
                     haptics.play(HapticToken.WarningAlert)
                     when (tab) {
-                        EditTab.TILES -> o.tiles.reset()
+                        EditTab.TILES -> {
+                            monitorSlots.reset()
+                            o.tiles.reset()
+                        }
                         EditTab.THEME -> {
                             o.settings.themeId = "yasvara"
                             o.settings.handleStyle = HandleStyle.CLASSIC.id
@@ -139,7 +147,7 @@ fun EditPage() {
             verticalArrangement = Arrangement.spacedBy(Kit.Gap),
         ) {
             when (tab) {
-                EditTab.TILES -> EditTilesTab()
+                EditTab.TILES -> EditTilesTab(monitorSlots)
                 EditTab.THEME -> EditThemeTab()
                 EditTab.COLOR -> EditColorTab()
             }
@@ -150,7 +158,7 @@ fun EditPage() {
 /** One horizontal toggle row, so a sideways drag matches the home bar. Tools are tap-to-remove. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EditTilesTab() {
+private fun EditTilesTab(monitorSlots: MonitorSlotState) {
     val o = LocalOverlay.current
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
@@ -161,7 +169,105 @@ private fun EditTilesTab() {
     val toolIds = toolTiles.map { it.id }
     var addToToggles by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    var selectedMetricSlot by remember { mutableIntStateOf(0) }
     DisposableEffect(Unit) { onDispose { o.state.keyboard.value = false } }
+
+    val metricSlots = monitorSlots.slots
+    val metricIds = remember(metricSlots) { metricSlots.map { it.id } }
+    val metricReorder = rememberLinearReorderState(horizontal = true, gap = 4.dp)
+    val metricShape = remember { RoundedCornerShape(12.dp) }
+
+    Section("Telemetry · ${metricSlots.size}/${MonitorMetric.SLOT_COUNT} · Hold & drag or tap to swap")
+    Row(
+        Modifier.fillMaxWidth().height(42.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        metricSlots.forEachIndexed { i, metric ->
+            key(metric.id) {
+                val floating = metricReorder.draggingId == metric.id && metricReorder.lifted
+                val selected = i == selectedMetricSlot
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .floatingReorderItem(
+                            state = metricReorder,
+                            id = metric.id,
+                            ids = metricIds,
+                            shape = metricShape,
+                            onSwap = { from, to ->
+                                monitorSlots.swap(from, to)
+                                if (selectedMetricSlot == from) selectedMetricSlot = to
+                                else if (selectedMetricSlot == to) selectedMetricSlot = from
+                            },
+                            onCommit = { monitorSlots.commit() },
+                        )
+                        .clip(metricShape)
+                        .background(if (selected) cs.primaryContainer else cs.secondaryContainer)
+                        .then(
+                            if (floating || selected) Modifier.border(1.5.dp, cs.primary, metricShape) else Modifier
+                        )
+                        .clickable {
+                            haptics.play(HapticToken.ChipSelect)
+                            selectedMetricSlot = i
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Glyph(
+                        metric.iconRes,
+                        if (selected) cs.onPrimaryContainer else cs.onSecondaryContainer,
+                        14.dp,
+                    )
+                    Text(
+                        metric.shortLabel,
+                        style = label(11.sp, 600),
+                        color = if (selected) cs.onPrimaryContainer else cs.onSecondaryContainer,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        MonitorMetric.entries.forEach { candidate ->
+            val pinnedIdx = metricSlots.indexOf(candidate)
+            val isCurrent = pinnedIdx == selectedMetricSlot
+            val isPinnedElsewhere = pinnedIdx >= 0 && !isCurrent
+            val bg = when {
+                isCurrent -> cs.primary
+                isPinnedElsewhere -> cs.secondaryContainer
+                else -> cs.surfaceContainerHigh
+            }
+            val fg = when {
+                isCurrent -> cs.onPrimary
+                isPinnedElsewhere -> cs.onSecondaryContainer
+                else -> cs.onSurfaceVariant
+            }
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(bg)
+                    .clickable {
+                        haptics.play(HapticToken.ChipSelect)
+                        monitorSlots.assignSlot(selectedMetricSlot, candidate)
+                    }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Glyph(candidate.iconRes, fg, 13.dp)
+                Text(
+                    if (isPinnedElsewhere) "${candidate.shortLabel} #${pinnedIdx + 1}" else candidate.shortLabel,
+                    style = label(11.sp, if (isCurrent) 600 else 500),
+                    color = fg,
+                )
+            }
+        }
+    }
 
     Section("Quick toggles · ${toggleTiles.size}/${TileRegistry.TOGGLE_SLOTS} · Hold and drag")
     val toggleReorder = rememberLinearReorderState(horizontal = true, gap = 3.dp)
@@ -587,7 +693,12 @@ fun AppsPage() {
                 Row(
                     Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp)).clickable {
                         haptics.play(HapticToken.SuccessCelebration)
-                        if (pin) o.shortcuts.pin(o.session.mode, app.packageName) else openInWindow(app.packageName, iconBounds)
+                        if (pin) {
+                            o.shortcuts.pin(o.session.mode, app.packageName)
+                        } else {
+                            o.shortcuts.recordLaunch(app.packageName)
+                            openInWindow(app.packageName, iconBounds)
+                        }
                         o.state.home()
                     }.padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),

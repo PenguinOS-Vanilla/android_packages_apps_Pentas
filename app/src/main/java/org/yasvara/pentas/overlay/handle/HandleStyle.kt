@@ -5,6 +5,8 @@
 package org.yasvara.pentas.overlay.handle
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import org.yasvara.pentas.data.AppSettings
 
 /** All 20 creative edge-handle visual presets for the Pentas in-game sidebar. */
@@ -35,7 +37,9 @@ enum class HandleStyle(
     GESTURE_ONLY("gesture_only", "Gesture Only", "Invisible");
 
     companion object {
-        fun fromId(id: String): HandleStyle = entries.firstOrNull { it.id == id } ?: CLASSIC
+        private val byId: Map<String, HandleStyle> = entries.associateBy { it.id }
+
+        fun fromId(id: String): HandleStyle = byId[id] ?: CLASSIC
     }
 }
 
@@ -47,11 +51,14 @@ enum class HandleQuickAction(val key: String, val label: String) {
     NEXT_THERMAL("next_thermal", "Next Thermal");
 
     companion object {
-        fun fromKey(key: String): HandleQuickAction = entries.firstOrNull { it.key == key } ?: NONE
+        private val byKey: Map<String, HandleQuickAction> = entries.associateBy { it.key }
+
+        fun fromKey(key: String): HandleQuickAction = byKey[key] ?: NONE
     }
 }
 
 /** Snapshot of basic + advanced edge-handle settings. */
+@Immutable
 data class HandleConfig(
     val style: HandleStyle,
     val idleAlpha: Float,
@@ -66,15 +73,41 @@ data class HandleConfig(
 )
 
 @Composable
-fun rememberHandleConfig(settings: AppSettings): HandleConfig = HandleConfig(
-    style = HandleStyle.fromId(settings.handleStyleState.value),
-    idleAlpha = settings.handleIdleAlphaState.value / 100f,
-    activeAlpha = settings.handleActiveAlphaState.value / 100f,
-    scale = settings.handleScaleState.value / 100f,
-    edgeMarginDp = settings.handleEdgeMarginDpState.value,
-    autoHideMs = settings.handleAutoHideSecState.value * 1000L,
-    glowEnabled = settings.handleGlowEnabledState.value,
-    hapticsEnabled = settings.handleHapticsState.value,
-    swipeUpAction = HandleQuickAction.fromKey(settings.handleSwipeUpActionState.value),
-    swipeDownAction = HandleQuickAction.fromKey(settings.handleSwipeDownActionState.value),
-)
+fun rememberHandleConfig(settings: AppSettings): HandleConfig {
+    val styleId = settings.handleStyleState.value
+    val idleAlphaPct = settings.handleIdleAlphaState.value
+    val activeAlphaPct = settings.handleActiveAlphaState.value
+    val scalePct = settings.handleScaleState.value
+    val edgeMarginDp = settings.handleEdgeMarginDpState.value
+    val autoHideSec = settings.handleAutoHideSecState.value
+    val glowEnabled = settings.handleGlowEnabledState.value
+    val hapticsEnabled = settings.handleHapticsState.value
+    val swipeUpKey = settings.handleSwipeUpActionState.value
+    val swipeDownKey = settings.handleSwipeDownActionState.value
+
+    return remember(
+        styleId,
+        idleAlphaPct,
+        activeAlphaPct,
+        scalePct,
+        edgeMarginDp,
+        autoHideSec,
+        glowEnabled,
+        hapticsEnabled,
+        swipeUpKey,
+        swipeDownKey,
+    ) {
+        HandleConfig(
+            style = HandleStyle.fromId(styleId),
+            idleAlpha = idleAlphaPct / 100f,
+            activeAlpha = activeAlphaPct / 100f,
+            scale = scalePct / 100f,
+            edgeMarginDp = edgeMarginDp,
+            autoHideMs = autoHideSec * 1000L,
+            glowEnabled = glowEnabled,
+            hapticsEnabled = hapticsEnabled,
+            swipeUpAction = HandleQuickAction.fromKey(swipeUpKey),
+            swipeDownAction = HandleQuickAction.fromKey(swipeDownKey),
+        )
+    }
+}

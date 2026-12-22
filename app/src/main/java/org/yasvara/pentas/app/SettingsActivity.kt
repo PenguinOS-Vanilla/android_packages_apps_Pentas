@@ -251,8 +251,15 @@ private fun PentasSettingsScreen(deps: SettingsDeps, revision: Int, onBack: () -
         item { SectionLabel("During a session") }
         item {
             Group {
-                SwitchRow(obs, "pentas_auto_dnd", false, "Do not disturb",
-                    "Silence notifications until the game closes", Position.FIRST)
+                SegmentRow(
+                    obs,
+                    AppSettings.KEY_GAME_DND_MODE,
+                    "0",
+                    "Game DND",
+                    listOf("0" to "Off", "1" to "No Banner", "2" to "Vibrate", "3" to "Silent"),
+                    subtitle = "Session-only · auto-restores when game closes",
+                    position = Position.FIRST,
+                )
                 SegmentRow(obs, "pentas_calls_mode", "0", "Incoming calls",
                     listOf("0" to "Ring", "1" to "Answer", "2" to "Decline"))
                 SegmentRow(obs, "pentas_ringer_mode", "3", "Ringer",
@@ -732,12 +739,14 @@ private fun SegmentRow(
     default: String,
     title: String,
     options: List<Pair<String, String>>,
+    subtitle: String? = null,
+    position: Position = Position.MIDDLE,
 ) {
     val value by remember { obs.stringState(key, default) }
     val cs = MaterialTheme.colorScheme
-    RowShell(Position.MIDDLE) {
+    RowShell(position) {
         Column {
-            Titles(title, null)
+            Titles(title, subtitle)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 options.forEachIndexed { i, (v, label) ->

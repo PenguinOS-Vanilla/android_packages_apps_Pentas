@@ -3,8 +3,8 @@ package org.yasvara.pentas.telemetry
 
 object PantauLayout {
     const val MAGIC: Int = 0x31544E50
-    const val VERSION: Int = 2
-    const val SNAP_SIZE: Int = 2688
+    const val VERSION: Int = 3
+    const val SNAP_SIZE: Int = 2752
     const val SNAP_ALIGN: Int = 64
     const val MAX_CORES: Int = 16
     const val MAX_CLUSTERS: Int = 6
@@ -102,4 +102,7 @@ object PantauLayout {
     const val OFF_PROCS_ROWS: Int = 1856
     const val OFF_PROCS_NAMES: Int = 2176
     const val SIZE_PROC_ROW: Int = 20
+    const val OFF_IO: Int = 2688
+    const val OFF_IO_READ_KBPS: Int = 2688
+    const val OFF_IO_WRITE_KBPS: Int = 2692
 }

@@ -9,10 +9,32 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import org.yasvara.pentas.utils.ObservablePreferences
 
+/**
+ * Session-scoped Game DND mode (completely separate from global System DND;
+ * automatically restored when the game closes).
+ */
+enum class GameDndMode(val value: Int, val label: String) {
+    OFF(0, "Off"),
+    NO_BANNER(1, "No Banner"),
+    VIBRATE_ONLY(2, "Vibrate"),
+    FULL_SILENT(3, "Silent");
+
+    companion object {
+        fun fromValue(v: Int): GameDndMode = entries.firstOrNull { it.value == v } ?: OFF
+    }
+}
+
 /** App preferences. Session switches and studio customization are observable so the sidebar follows edits live. */
 class AppSettings(context: Context) {
     private val db: SharedPreferences =
         context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
+
+    init {
+        // One-time migration from legacy binary `pentas_auto_dnd` to 4-mode `pentas_game_dnd_mode`.
+        if (!db.contains(KEY_GAME_DND_MODE) && db.getBoolean(KEY_AUTO_DND, false)) {
+            db.edit { putString(KEY_GAME_DND_MODE, GameDndMode.FULL_SILENT.value.toString()) }
+        }
+    }
 
     val observable by lazy { ObservablePreferences(db) }
 
@@ -24,6 +46,8 @@ class AppSettings(context: Context) {
     val stayAwakeState get() = observable.booleanState(KEY_STAY_AWAKE, false)
     var noAutoBrightness by observable.boolean(KEY_AUTO_BRIGHTNESS_DISABLE, true)
     var autoDnd by observable.boolean(KEY_AUTO_DND, false)
+    /** Session-scoped Game DND mode (0=Off, 1=No Banner, 2=Vibrate, 3=Silent). */
+    var gameDndMode by observable.stringInt(KEY_GAME_DND_MODE, GameDndMode.OFF.value)
     var lockBottomGesture by observable.boolean(KEY_LOCK_BOTTOM_GESTURE, false)
     var callsMode by observable.stringInt(KEY_CALLS_MODE, 0)
     /** AudioManager ringer mode for the session; 3 keeps the current one. */
@@ -138,6 +162,7 @@ class AppSettings(context: Context) {
         const val KEY_RINGER_MODE = "pentas_ringer_mode"
         const val KEY_LOCK_BOTTOM_GESTURE = "pentas_lock_bottom_gesture"
         const val KEY_AUTO_DND = "pentas_auto_dnd"
+        const val KEY_GAME_DND_MODE = "pentas_game_dnd_mode"
         const val KEY_BANNER_SOURCE = "pentas_banner_source"
         const val KEY_BANNER_AUTO_FETCH = "pentas_banner_auto_fetch"
         const val KEY_LIBRARY_COMPACT = "pentas_library_compact"

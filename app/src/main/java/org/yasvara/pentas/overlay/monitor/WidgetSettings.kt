@@ -78,6 +78,9 @@ class WidgetSettings @Inject constructor(
     private val on = mutableStateMapOf<Widget, Boolean>().apply {
         Widget.entries.forEach { put(it, prefs.getBoolean("${it.key}_monitor_enabled", false)) }
     }
+    private val collapsed = mutableStateMapOf<Widget, Boolean>().apply {
+        Widget.entries.forEach { put(it, prefs.getBoolean("${it.key}_collapsed", false)) }
+    }
     private val shown = mutableStateMapOf<Pair<Widget, Field>, Boolean>().apply {
         Widget.entries.forEach { w ->
             w.fields.forEach { f -> put(w to f, prefs.getBoolean("${w.key}_show_${f.key}", f in w.defaults)) }
@@ -88,6 +91,9 @@ class WidgetSettings @Inject constructor(
     private val _miniAnchor = mutableIntStateOf(prefs.getInt("mini_anchor", 0))
     private val _showInCapture = mutableStateOf(prefs.getBoolean("monitors_show_in_capture", true))
     private val _lockPosition = mutableStateOf(prefs.getBoolean("monitors_lock_position", false))
+    private var _procScroll = 0
+    // bits 0..1: 0=CPU, 1=RAM/CORE, 2=NAME; bit 2: 0=DESC, 1=ASC
+    private var _procSort = prefs.getInt("proc_sort", 0) and 0x07
     @Volatile private var lastSyncedProfile: String? = runCatching {
         Settings.Secure.getStringForUser(context.contentResolver, KEY_HUD_PROFILE, UserHandle.USER_CURRENT)
     }.getOrNull()
@@ -101,6 +107,54 @@ class WidgetSettings @Inject constructor(
         on[w] = value
         prefs.edit { putBoolean("${w.key}_monitor_enabled", value) }
         syncToNative()
+    }
+
+    fun isCollapsed(w: Widget) = w != Widget.MINI && collapsed[w] == true
+    fun setCollapsed(w: Widget, value: Boolean) {
+        if (w == Widget.MINI) return
+        collapsed[w] = value
+        prefs.edit { putBoolean("${w.key}_collapsed", value) }
+        syncToNative()
+    }
+    fun toggleCollapsed(w: Widget) = setCollapsed(w, !isCollapsed(w))
+    val collapsedMask: Int
+        get() {
+            var m = 0
+            Widget.entries.forEach { w -> if (isCollapsed(w)) m = m or (1 shl w.ordinal) }
+            return m
+        }
+
+    var procScroll: Int
+        get() = _procScroll
+        set(v) {
+            val c = v.coerceIn(0, 24)
+            if (c == _procScroll) return
+            _procScroll = c
+            syncToNative()
+        }
+
+    var procSort: Int
+        get() = _procSort
+        set(v) {
+            val c = v and 0x07
+            if (c == _procSort) return
+            _procSort = c
+            prefs.edit { putInt("proc_sort", c) }
+            syncToNative()
+        }
+
+    /** Cycles Processes/Threads sort order: CPU↓ → CPU↑ → RAM/C#↓ → RAM/C#↑ → A-Z↑ → Z-A↓. */
+    fun cycleProcSort() {
+        _procScroll = 0
+        val next = when (_procSort) {
+            0 -> 4 // CPU↓ -> CPU↑
+            4 -> 1 // CPU↑ -> RAM/C#↓
+            1 -> 5 // RAM/C#↓ -> RAM/C#↑
+            5 -> 6 // RAM/C#↑ -> A-Z↑
+            6 -> 2 // A-Z↑ -> Z-A↓
+            else -> 0 // Z-A↓ -> CPU↓
+        }
+        procSort = next
     }
 
     fun shows(w: Widget, f: Field) = shown[w to f] == true
@@ -179,10 +233,14 @@ class WidgetSettings @Inject constructor(
     fun toWireProfile(): String {
         var en = 0
         Widget.entries.forEach { w -> if (enabled(w)) en = en or (1 shl w.ordinal) }
+        val cm = collapsedMask
         val op = (_opacity.floatValue * 255f).roundToInt().coerceIn(77, 255)
-        val sb = StringBuilder(220)
+        val sb = StringBuilder(232)
         sb.append("v=1;en=").append(en)
-            .append(";op=").append(op)
+        if (cm != 0) sb.append(";cm=").append(cm)
+        if (_procScroll != 0) sb.append(";ps=").append(_procScroll)
+        if (_procSort != 0) sb.append(";po=").append(_procSort)
+        sb.append(";op=").append(op)
             .append(";ma=").append(_miniAnchor.intValue)
             .append(";cap=").append(if (_showInCapture.value) 1 else 0)
             .append(";soff=1;pol=close")

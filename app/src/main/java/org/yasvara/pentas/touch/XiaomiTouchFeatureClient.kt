@@ -62,11 +62,21 @@ object XiaomiTouchFeatureClient {
     const val MODE_SUPER_REPORT_RATE = 202          // Touch_Super_Report — see setReportRateBoost
     const val MODE_MOVE_JITTER = 206                // 0 = config locks; 1 = 6 px move, 10 px still
 
-    /** Live panel scan rate in Hz, computed by the HAL. */
+    /** Live panel scan rate in Hz, computed by the HAL (`THP_HAL_REPORT_RATE`). */
     const val MODE_REPORT_RATE = 1011
+    const val MODE_THP_HAL_REPORT_RATE = MODE_REPORT_RATE
 
     const val MODE_TICKET_GRAB_BOOST = 1028         // Ticket grab touch boost
+
+    /** THP fine tuning modes (1051..1055) mirroring kernel tuning modes 2..5, 7. */
+    const val MODE_THP_FINE_UP_THRESHOLD = 1051     // THP fine touch-up threshold
+    const val MODE_THP_FINE_TOLERANCE = 1052        // THP fine jitter tolerance
+    const val MODE_THP_FINE_AIM_SENSITIVITY = 1053  // THP fine aim sensitivity
+    const val MODE_THP_FINE_TAP_STABILITY = 1054    // THP fine tap stability
+    const val MODE_THP_FINE_EDGE_FILTER = 1055      // THP fine edge filter
+
     const val MODE_DYNAMIC_RATE_APPS = 1085         // HTSR: High Touch Sampling Rate
+    const val MODE_THP_HIGH_REPORT_RATE = MODE_DYNAMIC_RATE_APPS
     const val MODE_HOT_AREA_SECTION = 1097          // Game UI hot area section params
     const val MODE_PROXIMITY_MODE = 1106            // Proximity-based touch on/off
     const val MODE_HOT_AREA_FREEFORM = 1109         // Freeform window touch hotspot
@@ -97,7 +107,10 @@ object XiaomiTouchFeatureClient {
     const val MODE_VIBRATOR = 10602                 // Game vibrator enable
     const val MODE_VIBRATOR_APP = 10603             // Game vibrator app list (use setModePackageName)
 
-    /** @section Pencil Modes (20000+) */
+    /** @section Yasvara OSS THP Custom Modes (20000-20002) & Pencil Modes (20000+) */
+    const val MODE_YASVARA_THP_INTERP_RATE = 20000  // OSS THP interpolation multiplier / target Hz (0 = off)
+    const val MODE_YASVARA_THP_DAMPING = 20001      // OSS THP anti-overshoot damping (0..100)
+    const val MODE_YASVARA_THP_PROFILE = 20002      // OSS THP DSP profile (0 = balanced, 1 = fps, 2 = moba)
     const val MODE_PENCIL_POSTURE = 20036           // Pencil posture control
 
     // ──────────────────────────────────────────────────────────────────
@@ -161,13 +174,37 @@ object XiaomiTouchFeatureClient {
         MODE_SUPER_REPORT_RATE,
         MODE_MOVE_JITTER,
         MODE_REPORT_RATE,
+        MODE_THP_FINE_UP_THRESHOLD,
+        MODE_THP_FINE_TOLERANCE,
+        MODE_THP_FINE_AIM_SENSITIVITY,
+        MODE_THP_FINE_TAP_STABILITY,
+        MODE_THP_FINE_EDGE_FILTER,
+        MODE_DYNAMIC_RATE_APPS,
         MODE_GAME_START,
         MODE_GAME_PACKAGE_NAME,
     )
 
+    /** Sysfs node for optional GameSpace touch profile injection. */
+    private const val GAMESPACE_TOUCH_PROFILE_NODE =
+        "/sys/class/touch/touch_dev/gamespace_touch_profile"
+
     /** Whether [modeId] has any effect on this device; the HAL reports success either way. */
     fun isModeSupported(modeId: Int): Boolean =
         modeId < KERNEL_MODE_NUM || modeId in HAL_CONSUMED_MODES
+
+    /**
+     * Probes whether the Yasvara OSS THP interpolation extension ([MODE_YASVARA_THP_INTERP_RATE])
+     * is implemented by the active touch HAL. Stock vendor blobs return <= 0 for unknown modes.
+     * Cached per binder instance and invalidated when the HAL dies.
+     */
+    fun supportsOssThpInterpolation(): Boolean {
+        val binder = getService() ?: return false
+        if (cachedOssThpBinder === binder) return cachedOssThpSupported
+        val supported = getModeMaxValue(MODE_YASVARA_THP_INTERP_RATE) > 0
+        cachedOssThpBinder = binder
+        cachedOssThpSupported = supported
+        return supported
+    }
 
     // ──────────────────────────────────────────────────────────────────
     // Cached service binder
@@ -175,6 +212,16 @@ object XiaomiTouchFeatureClient {
 
     @Volatile
     private var cachedBinder: IBinder? = null
+
+    @Volatile
+    private var cachedOssThpBinder: IBinder? = null
+
+    @Volatile
+    private var cachedOssThpSupported: Boolean = false
+
+    @Volatile
+    var lastPanelOrientation: Int = 0
+        private set
 
     private val restartListeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -187,6 +234,8 @@ object XiaomiTouchFeatureClient {
         cachedBinder?.let {
             if (it.isBinderAlive) return it
             cachedBinder = null
+            cachedOssThpBinder = null
+            cachedOssThpSupported = false
         }
         return ServiceManager.getService(SERVICE_NAME)?.also {
             cachedBinder = it
@@ -198,6 +247,8 @@ object XiaomiTouchFeatureClient {
 
     private fun onServiceDied() {
         cachedBinder = null
+        cachedOssThpBinder = null
+        cachedOssThpSupported = false
         if (restartListeners.isEmpty()) return
         Log.w(TAG, "HAL died; waiting for restart")
         thread(name = "touchfeature-restart", isDaemon = true) {
@@ -241,6 +292,9 @@ object XiaomiTouchFeatureClient {
                 Log.w(TAG, "setTouchMode($modeId, $value) failed: ret=$result")
                 false
             } else {
+                if (modeId == MODE_PANEL_ORIENTATION) {
+                    lastPanelOrientation = value.coerceIn(0, 3)
+                }
                 true
             }
         } catch (e: RemoteException) {
@@ -278,7 +332,50 @@ object XiaomiTouchFeatureClient {
         }
     }
 
-    fun getModeCurValue(modeId: Int): Int = getModeInt(TRANSACT_GET_MODE_CUR_VALUE, DISPLAY_PRIMARY, modeId)
+    /** Bounds and current value reported by the HAL for a mode. */
+    data class ModeBounds(
+        val min: Int,
+        val max: Int,
+        val defaultValue: Int,
+        val current: Int,
+    ) {
+        val isValid: Boolean get() = min >= 0 && max >= min
+    }
+
+    fun getModeCurValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
+        getModeInt(TRANSACT_GET_MODE_CUR_VALUE, displayId, modeId)
+
+    fun getModeDefaultValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
+        getModeInt(TRANSACT_GET_MODE_DEFAULT_VALUE, displayId, modeId)
+
+    fun getModeMaxValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
+        getModeInt(TRANSACT_GET_MODE_MAX_VALUE, displayId, modeId)
+
+    fun getModeMinValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
+        getModeInt(TRANSACT_GET_MODE_MIN_VALUE, displayId, modeId)
+
+    fun getModeBounds(modeId: Int, displayId: Int = DISPLAY_PRIMARY): ModeBounds = ModeBounds(
+        min = getModeMinValue(modeId, displayId),
+        max = getModeMaxValue(modeId, displayId),
+        defaultValue = getModeDefaultValue(modeId, displayId),
+        current = getModeCurValue(modeId, displayId),
+    )
+
+    /**
+     * Optional sysfs write hook for `/sys/class/touch/touch_dev/gamespace_touch_profile`.
+     * Gracefully returns false if the node is absent or blocked by SELinux.
+     */
+    fun writeGamespaceTouchProfile(profile: String): Boolean {
+        return try {
+            val file = java.io.File(GAMESPACE_TOUCH_PROFILE_NODE)
+            if (!file.exists() || !file.canWrite()) return false
+            file.writeText(profile)
+            true
+        } catch (e: Exception) {
+            Log.d(TAG, "gamespace_touch_profile write skipped: ${e.message}")
+            false
+        }
+    }
 
     /**
      * Get an integer array for a specific mode value query.

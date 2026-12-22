@@ -14,6 +14,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -25,15 +26,19 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +60,7 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,6 +81,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -114,6 +121,26 @@ import org.yasvara.pentas.ui.kit.rememberLinearReorderState
 import org.yasvara.pentas.ui.kit.segmentShape
 import org.yasvara.pentas.ui.tuning.rememberTuning
 import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** GPU-only tactile press-scale feedback without changing layout bounds or triggering relayout. */
+@Composable
+internal fun Modifier.pressScale(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.95f,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = Kit.fast(),
+        label = "pressScale",
+    )
+    return this.graphicsLayer {
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
+    }
+}
 
 @Composable
 fun Home(mode: Int) {
@@ -153,34 +180,93 @@ private fun ColumnScope.VideoControls() {
 @Composable
 fun rememberClock(): String {
     val ctx = LocalContext.current
+    val fmt = remember(ctx) { DateFormat.getTimeFormat(ctx) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) { now = System.currentTimeMillis(); delay(60_000 - now % 60_000) }
     }
-    return DateFormat.getTimeFormat(ctx).format(now)
+    return remember(now, fmt) { fmt.format(now) }
 }
 
 private data class BypassLive(val state: Int = ThermalNodes.BYPASS_ST_IDLE, val drainMa: Int = 0)
 
+private data class HeaderBatterySlice(
+    val capacity: Int,
+    val charging: Boolean,
+    val powerTenths: Int,
+    val tempInt: Int,
+    val hot: Boolean,
+)
+
+@Composable
+private fun Header() {
+    val o = LocalOverlay.current
+    Row(
+        Modifier.fillMaxWidth().height(32.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Clock and battery take what the buttons leave; the chip ellipsizes before a button goes.
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HeaderClock()
+            HeaderBatteryPill(Modifier.weight(1f, fill = false))
+        }
+        RoundButton(R.drawable.sym_tune, "Tuner", { o.state.tuner(o.state.tunerTab.value) })
+        RoundButton(R.drawable.sym_edit, "Edit", { o.state.open(Page.EDIT) })
+        GameSettingsButton()
+    }
+}
+
+@Composable
+private fun HeaderClock() {
+    Text(
+        rememberClock(),
+        style = num(13.sp, 560).copy(fontFeatureSettings = "tnum"),
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        modifier = Modifier.padding(start = 4.dp),
+    )
+}
+
 /** Battery chip: tap toggles bypass charging where the kernel has it, long-press opens Battery. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Header() {
+private fun HeaderBatteryPill(modifier: Modifier = Modifier) {
     val o = LocalOverlay.current
     val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     val haptics = LocalPentasHaptics.current
-    val s by o.bus.snapshot.collectAsState()
-    val cr = ctx.contentResolver
-    val canBypass = remember { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
-    var bypassMode by remember {
-        mutableIntStateOf(Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT))
+    val scope = rememberCoroutineScope()
+    val snapshotState = o.bus.snapshot.collectAsState()
+    val slice by remember {
+        derivedStateOf {
+            val s = snapshotState.value
+            val clampedW = if (abs(s.batteryPowerW) < 0.05f) 0.0f else abs(s.batteryPowerW)
+            HeaderBatterySlice(
+                capacity = s.batteryCapacity,
+                charging = s.batteryCharging,
+                powerTenths = (clampedW * 10f).roundToInt(),
+                tempInt = s.batteryTempC.roundToInt(),
+                hot = s.batteryTempC >= 42f,
+            )
+        }
     }
+    val cr = ctx.contentResolver
+    var canBypass by remember { mutableStateOf(false) }
+    var bypassMode by remember { mutableIntStateOf(ThermalNodes.BYPASS_MODE_OFF) }
     var bypassLive by remember { mutableStateOf(BypassLive()) }
     var warnedDeficit by remember { mutableStateOf(false) }
 
-    LaunchedEffect(canBypass) {
-        if (!canBypass) return@LaunchedEffect
+    val panelOpen by o.widgets.panelOpen
+    LaunchedEffect(panelOpen) {
+        if (!panelOpen) return@LaunchedEffect
+        val exists = withContext(Dispatchers.IO) { KernelNodeIO.exists(ThermalNodes.BYPASS_CHARGE) }
+        canBypass = exists
+        if (!exists) return@LaunchedEffect
         while (true) {
             val (mode, live) = withContext(Dispatchers.IO) {
                 val m = Settings.System.getIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, 0, UserHandle.USER_CURRENT)
@@ -225,63 +311,70 @@ private fun Header() {
         else -> cs.onSurface
     }
     val subFg = when {
-        s.batteryTempC >= 42f -> cs.error
+        slice.hot -> cs.error
         bypassEngaged -> cs.onPrimaryContainer
         bypassEnabled -> cs.onSecondaryContainer
         else -> cs.onSurfaceVariant
     }
 
-    Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Clock and battery take what the buttons leave; the chip ellipsizes before a button goes.
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(rememberClock(), style = num(13.sp, 560), color = cs.onSurface, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
-            Row(
-                Modifier.weight(1f, fill = false).height(24.dp).clip(CircleShape).background(chipBg)
-                    .then(if (bypassEnabled && !bypassEngaged) Modifier.border(1.dp, cs.primary.copy(alpha = 0.45f), CircleShape) else Modifier)
-                    .combinedClickable(
-                        onLongClick = {
-                            haptics.play(HapticToken.ThumbGrab)
-                            o.state.open(Page.BATTERY)
-                        },
-                        onClick = {
-                            if (!canBypass) {
-                                haptics.play(HapticToken.TapLight)
-                                o.state.open(Page.BATTERY)
-                            } else {
-                                val nextEnable = !bypassEnabled
-                                bypassMode = if (bypassEnabled) ThermalNodes.BYPASS_MODE_OFF else ThermalNodes.BYPASS_MODE_FORCE
-                                Settings.System.putIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, bypassMode, UserHandle.USER_CURRENT)
-                                haptics.play(if (nextEnable) HapticToken.SwitchOn else HapticToken.SwitchOff)
-                            }
-                        },
-                    ).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                BatteryGlyph(
-                    level = s.batteryCapacity,
-                    charging = s.batteryCharging,
-                    bypass = bypassEnabled,
-                    bypassState = bypassLive.state,
-                )
-                Text(
-                    "${s.batteryCapacity}%",
-                    style = num(11.5.sp, 600),
-                    color = chipFg,
-                    maxLines = 1,
-                )
-                val flowText = (if (s.batteryCharging) "+" else "−") + "%.1f W".format(s.batteryPowerW)
-                Text(
-                    "$flowText · %.0f°".format(s.batteryTempC),
-                    style = label(10.5.sp, if (bypassEnabled) 600 else 500),
-                    color = subFg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier
+            .height(24.dp)
+            .pressScale(interaction, 0.96f)
+            .clip(CircleShape)
+            .background(chipBg)
+            .then(if (bypassEnabled && !bypassEngaged) Modifier.border(1.dp, cs.primary.copy(alpha = 0.45f), CircleShape) else Modifier)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onLongClick = {
+                    haptics.play(HapticToken.ThumbGrab)
+                    o.state.open(Page.BATTERY)
+                },
+                onClick = {
+                    if (!canBypass) {
+                        haptics.play(HapticToken.TapLight)
+                        o.state.open(Page.BATTERY)
+                    } else {
+                        val nextEnable = !bypassEnabled
+                        val nextMode = if (bypassEnabled) ThermalNodes.BYPASS_MODE_OFF else ThermalNodes.BYPASS_MODE_FORCE
+                        bypassMode = nextMode
+                        haptics.play(if (nextEnable) HapticToken.SwitchOn else HapticToken.SwitchOff)
+                        scope.launch(Dispatchers.IO) {
+                            Settings.System.putIntForUser(cr, ThermalProfiles.KEY_BYPASS_CHARGING, nextMode, UserHandle.USER_CURRENT)
+                        }
+                    }
+                },
+            ).padding(horizontal = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        BatteryGlyph(
+            level = slice.capacity,
+            charging = slice.charging,
+            bypass = bypassEnabled,
+            bypassState = bypassLive.state,
+        )
+        Text(
+            "${slice.capacity}%",
+            style = num(11.sp, 600).copy(fontFeatureSettings = "tnum"),
+            color = chipFg,
+            maxLines = 1,
+        )
+        val displayW = slice.powerTenths / 10f
+        val prefix = when {
+            slice.powerTenths == 0 -> ""
+            slice.charging -> "+"
+            else -> "−"
         }
-        RoundButton(R.drawable.sym_tune, "Tuner", { o.state.tuner(o.state.tunerTab.value) })
-        RoundButton(R.drawable.sym_edit, "Edit", { o.state.open(Page.EDIT) })
-        GameSettingsButton()
+        Text(
+            "%s%.1fW · %d°".format(prefix, displayW, slice.tempInt),
+            style = label(10.sp, if (bypassEnabled) 600 else 500).copy(fontFeatureSettings = "tnum"),
+            color = subFg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -486,29 +579,30 @@ private fun MediaCard() {
         exit = shrinkVertically(Kit.default()) + fadeOut(Kit.fast()),
     ) {
         val n = np ?: return@AnimatedVisibility
-        var t by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-        LaunchedEffect(n.playing) { while (n.playing) { t = android.os.SystemClock.elapsedRealtime(); delay(1000) } }
+        val artBitmap = remember(n.art) { n.art?.asImageBitmap() }
+        val subtitle = remember(n.artist, n.app) {
+            listOf(n.artist, n.app).filter { it.isNotEmpty() }.joinToString(" · ")
+        }
         Row(
             Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(18.dp)).background(cs.surfaceContainer)
                 .padding(start = 8.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(Modifier.size(40.dp).clip(cookie).background(cs.tertiaryContainer), contentAlignment = Alignment.Center) {
-                n.art?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                artBitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                     ?: Glyph(R.drawable.sym_music_note, cs.onTertiaryContainer, 18.dp)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(n.title, style = label(12.5.sp, 600), color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    listOf(n.artist, n.app).filter { it.isNotEmpty() }.joinToString(" · "),
+                    subtitle,
                     style = label(10.5.sp), color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (n.durationMs > 0) {
-                    val p = (n.position(t).toFloat() / n.durationMs).coerceIn(0f, 1f)
-                    LinearWavyProgressIndicator(
-                        progress = { p }, modifier = Modifier.fillMaxWidth().height(8.dp),
-                        color = cs.primary, trackColor = cs.outlineVariant,
-                        amplitude = { if (n.playing) 1f else 0f },
+                    MediaProgressBar(
+                        playing = n.playing,
+                        durationMs = n.durationMs,
+                        positionAt = n::position,
                     )
                 }
             }
@@ -519,16 +613,47 @@ private fun MediaCard() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MediaProgressBar(
+    playing: Boolean,
+    durationMs: Long,
+    positionAt: (Long) -> Long,
+) {
+    val cs = MaterialTheme.colorScheme
+    var t by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(playing) {
+        while (playing) {
+            t = android.os.SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    val p = (positionAt(t).toFloat() / durationMs).coerceIn(0f, 1f)
+    LinearWavyProgressIndicator(
+        progress = { p },
+        modifier = Modifier.fillMaxWidth().height(8.dp),
+        color = cs.primary,
+        trackColor = cs.outlineVariant,
+        amplitude = { if (playing) 1f else 0f },
+    )
+}
+
 @Composable
 private fun MediaPlay(playing: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
+    val interaction = remember { MutableInteractionSource() }
     val r by animateDpAsState(if (playing) 12.dp else 20.dp, Kit.fast(), label = "play")
     Box(
-        Modifier.size(40.dp).clip(RoundedCornerShape(r)).background(cs.primary).clickable {
-            haptics.play(if (!playing) HapticToken.SwitchOn else HapticToken.SwitchOff)
-            onClick()
-        },
+        Modifier
+            .size(40.dp)
+            .pressScale(interaction, 0.92f)
+            .clip(RoundedCornerShape(r))
+            .background(cs.primary)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
+                haptics.play(if (!playing) HapticToken.SwitchOn else HapticToken.SwitchOff)
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) { Glyph(if (playing) R.drawable.sym_pause else R.drawable.sym_play_arrow, cs.onPrimary, 20.dp) }
 }
@@ -544,6 +669,7 @@ private fun BrightnessRow() {
     val auto by o.brightness.auto
     val autoBg by animateColorAsState(if (auto) cs.primary else cs.surfaceContainerHigh, label = "autoBrightBg")
     val autoRadius by animateDpAsState(if (auto) 16.dp else 10.dp, Kit.fast(), label = "autoBrightR")
+    val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -557,8 +683,16 @@ private fun BrightnessRow() {
             icon = R.drawable.sym_brightness_7,
         )
         Box(
-            Modifier.size(32.dp).clip(RoundedCornerShape(autoRadius)).background(autoBg)
-                .clickable(role = Role.Switch) {
+            Modifier
+                .size(32.dp)
+                .pressScale(interaction, 0.92f)
+                .clip(RoundedCornerShape(autoRadius))
+                .background(autoBg)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    role = Role.Switch,
+                ) {
                     val nextAuto = !auto
                     o.brightness.toggleAuto()
                     haptics.play(if (nextAuto) HapticToken.SwitchOn else HapticToken.SwitchOff)
@@ -578,7 +712,6 @@ private fun BrightnessRow() {
 @Composable
 private fun Toggles() {
     val o = LocalOverlay.current
-    val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
     val tiles = o.tiles.toggles
     val ids = remember(tiles) { tiles.map { it.id } }
@@ -586,15 +719,14 @@ private fun Toggles() {
     Row(Modifier.fillMaxWidth().height(38.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         tiles.forEachIndexed { i, t ->
             key(t.id) {
-                val on by t.observeEnabled()
-                val shape = segmentShape(i, tiles.size, on, 19.dp)
-                val bg by animateColorAsState(if (on) cs.primary else cs.surfaceContainerHigh, label = "tgbg")
                 val floating = reorder.draggingId == t.id && reorder.lifted
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .floatingReorderItem(
+                ToggleTile(
+                    t = t,
+                    index = i,
+                    total = tiles.size,
+                    floating = floating,
+                    applyReorder = { shape ->
+                        floatingReorderItem(
                             state = reorder,
                             id = t.id,
                             ids = ids,
@@ -606,24 +738,48 @@ private fun Toggles() {
                                 t.onLongClick()
                             },
                         )
-                        .clip(shape)
-                        .background(bg)
-                        .then(if (floating) Modifier.border(1.5.dp, cs.onPrimary.copy(alpha = 0.6f), shape) else Modifier)
-                        .clickable {
-                            haptics.play(
-                                when {
-                                    t.id == "screenshot" -> HapticToken.SuccessCelebration
-                                    !on -> HapticToken.SwitchOn
-                                    else -> HapticToken.SwitchOff
-                                }
-                            )
-                            t.toggle()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) { TileIcon(t, if (on) cs.onPrimary else cs.onSurface) }
+                    },
+                )
             }
         }
     }
+}
+
+@Composable
+private fun RowScope.ToggleTile(
+    t: TileAction,
+    index: Int,
+    total: Int,
+    floating: Boolean,
+    applyReorder: @Composable Modifier.(androidx.compose.ui.graphics.Shape) -> Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptics = LocalPentasHaptics.current
+    val on by t.observeEnabled()
+    val shape = segmentShape(index, total, on, 19.dp)
+    val bg by animateColorAsState(if (on) cs.primary else cs.surfaceContainerHigh, label = "tgbg")
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .pressScale(interaction, 0.94f)
+            .applyReorder(shape)
+            .clip(shape)
+            .background(bg)
+            .then(if (floating) Modifier.border(1.5.dp, cs.onPrimary.copy(alpha = 0.6f), shape) else Modifier)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
+                haptics.play(
+                    when {
+                        t.id == "screenshot" -> HapticToken.SuccessCelebration
+                        !on -> HapticToken.SwitchOn
+                        else -> HapticToken.SwitchOff
+                    }
+                )
+                t.toggle()
+            },
+        contentAlignment = Alignment.Center,
+    ) { TileIcon(t, if (on) cs.onPrimary else cs.onSurface) }
 }
 
 @Composable
@@ -638,10 +794,11 @@ private fun Tools(shown: (TileAction) -> Boolean = { true }) {
     val haptics = LocalPentasHaptics.current
     val scope = rememberCoroutineScope()
     val tools = o.tiles.tools.filter(shown)
-    val pages = tools.chunked(4)
+    val pages = remember(tools) { tools.chunked(4) }
     if (pages.isEmpty()) return
     val pager = rememberPagerState { pages.size }
     val reorder = rememberLinearReorderState(horizontal = true, gap = 4.dp)
+    val tileShape = remember { RoundedCornerShape(12.dp) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         HorizontalPager(
             state = pager,
@@ -654,79 +811,108 @@ private fun Tools(shown: (TileAction) -> Boolean = { true }) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 pageItems.forEach { t ->
                     key(t.id) {
-                        val on by t.observeEnabled()
-                        val widgets = t.id == "widgets"
-                        val count = o.widgets.settings.count
-                        val active = on || (widgets && count > 0)
-                        val shape = RoundedCornerShape(12.dp)
                         val floating = reorder.draggingId == t.id && reorder.lifted
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .floatingReorderItem(
-                                    state = reorder,
-                                    id = t.id,
-                                    ids = pageIds,
-                                    shape = shape,
-                                    onSwap = { from, to ->
-                                        val fromId = pageIds.getOrNull(from) ?: return@floatingReorderItem
-                                        val toId = pageIds.getOrNull(to) ?: return@floatingReorderItem
-                                        o.tiles.moveTool(fromId, toId)
-                                    },
-                                    onCommit = { o.tiles.persistOrder() },
-                                    onLongTap = {
-                                        haptics.play(HapticToken.ThumbGrab)
-                                        t.onLongClick()
-                                    },
-                                    onEdgeHover = { dir ->
-                                        val targetPage = (p + dir).coerceIn(0, pages.lastIndex)
-                                        if (targetPage != p) {
-                                            val neighbor = if (dir > 0) pages[targetPage].firstOrNull() else pages[targetPage].lastOrNull()
-                                            if (neighbor != null) {
-                                                o.tiles.moveTool(t.id, neighbor.id)
-                                                scope.launch { pager.animateScrollToPage(targetPage) }
-                                            }
-                                        }
-                                    },
-                                )
-                                .clip(shape)
-                                .background(if (active) cs.secondaryContainer else cs.surfaceContainer)
-                                .then(if (floating) Modifier.border(1.5.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
-                                .clickable {
-                                    haptics.play(
-                                        when {
-                                            t.id == "screenshot" -> HapticToken.SuccessCelebration
-                                            !active -> HapticToken.SwitchOn
-                                            else -> HapticToken.SwitchOff
-                                        }
-                                    )
-                                    t.toggle()
+                        ToolTile(
+                            t = t,
+                            shape = tileShape,
+                            floating = floating,
+                            reorderModifier = Modifier.floatingReorderItem(
+                                state = reorder,
+                                id = t.id,
+                                ids = pageIds,
+                                shape = tileShape,
+                                onSwap = { from, to ->
+                                    val fromId = pageIds.getOrNull(from) ?: return@floatingReorderItem
+                                    val toId = pageIds.getOrNull(to) ?: return@floatingReorderItem
+                                    o.tiles.moveTool(fromId, toId)
                                 },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            TileIcon(t, if (active) cs.onSecondaryContainer else cs.onSurface)
-                            Text(
-                                if (widgets && count > 0) "${t.label} · $count" else t.label,
-                                style = label(10.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = if (active) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                            )
-                        }
+                                onCommit = { o.tiles.persistOrder() },
+                                onLongTap = {
+                                    haptics.play(HapticToken.ThumbGrab)
+                                    t.onLongClick()
+                                },
+                                onEdgeHover = { dir ->
+                                    val targetPage = (p + dir).coerceIn(0, pages.lastIndex)
+                                    if (targetPage != p) {
+                                        val neighbor = if (dir > 0) pages[targetPage].firstOrNull() else pages[targetPage].lastOrNull()
+                                        if (neighbor != null) {
+                                            o.tiles.moveTool(t.id, neighbor.id)
+                                            scope.launch { pager.animateScrollToPage(targetPage) }
+                                        }
+                                    }
+                                },
+                            ),
+                        )
                     }
                 }
                 repeat(4 - pageItems.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        if (pages.size > 1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+        if (pages.size > 1) Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             repeat(pages.size) { i ->
-                val w by animateDpAsState(if (i == pager.currentPage) 12.dp else 4.dp, Kit.fast(), label = "dot")
+                val selected = i == pager.currentPage
+                val dotColor by animateColorAsState(if (selected) cs.primary else cs.outlineVariant, label = "dotColor")
+                val dotScale = animateFloatAsState(if (selected) 1f else 0.4f, Kit.fast(), label = "dotScale")
                 Box(
-                    Modifier.size(w, 4.dp).clip(CircleShape)
-                        .background(if (i == pager.currentPage) cs.primary else cs.outlineVariant)
+                    Modifier
+                        .size(width = 10.dp, height = 4.dp)
+                        .graphicsLayer { scaleX = dotScale.value }
+                        .clip(CircleShape)
+                        .background(dotColor),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RowScope.ToolTile(
+    t: TileAction,
+    shape: androidx.compose.ui.graphics.Shape,
+    floating: Boolean,
+    reorderModifier: Modifier,
+) {
+    val o = LocalOverlay.current
+    val cs = MaterialTheme.colorScheme
+    val haptics = LocalPentasHaptics.current
+    val on by t.observeEnabled()
+    val widgets = t.id == "widgets"
+    val count = if (widgets) o.widgets.settings.count else 0
+    val active = on || (widgets && count > 0)
+    val bg by animateColorAsState(if (active) cs.secondaryContainer else cs.surfaceContainer, label = "toolBg")
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        Modifier
+            .weight(1f)
+            .height(40.dp)
+            .pressScale(interaction, 0.94f)
+            .then(reorderModifier)
+            .clip(shape)
+            .background(bg)
+            .then(if (floating) Modifier.border(1.5.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current) {
+                haptics.play(
+                    when {
+                        t.id == "screenshot" -> HapticToken.SuccessCelebration
+                        !active -> HapticToken.SwitchOn
+                        else -> HapticToken.SwitchOff
+                    }
+                )
+                t.toggle()
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        TileIcon(t, if (active) cs.onSecondaryContainer else cs.onSurface)
+        Text(
+            if (widgets && count > 0) "${t.label} · $count" else t.label,
+            style = label(10.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (active) cs.onSecondaryContainer else cs.onSurfaceVariant,
+        )
     }
 }
 
@@ -746,15 +932,17 @@ private fun GameSettingsButton() {
     val store = rememberTuning().perApp()
     val page by o.state.page
     val pkg = o.pkg
-    val tier = remember(pkg, page) {
-        if (pkg == null) return@remember 0
-        val hentak = if (store.hentakMode(pkg) == PerAppSettingStore.HENTAK_OFF) PerAppSettingStore.SOURCE_AUDIO
-            else store.hentakSource(pkg)
-        val lepas = LepasSettings.decode(FramefxBroker.getSection(pkg, LepasSettings.SECTION_ID)).targetFps > 0
-        when {
-            hentak == PerAppSettingStore.SOURCE_PATCH -> 3
-            hentak == PerAppSettingStore.SOURCE_EVENTS || lepas -> 2
-            else -> 0
+    var tier by remember(pkg) { mutableIntStateOf(0) }
+    LaunchedEffect(pkg, page) {
+        tier = if (pkg == null) 0 else withContext(Dispatchers.IO) {
+            val hentak = if (store.hentakMode(pkg) == PerAppSettingStore.HENTAK_OFF) PerAppSettingStore.SOURCE_AUDIO
+                else store.hentakSource(pkg)
+            val lepas = LepasSettings.decode(FramefxBroker.getSection(pkg, LepasSettings.SECTION_ID)).targetFps > 0
+            when {
+                hentak == PerAppSettingStore.SOURCE_PATCH -> 3
+                hentak == PerAppSettingStore.SOURCE_EVENTS || lepas -> 2
+                else -> 0
+            }
         }
     }
     val desc = when {

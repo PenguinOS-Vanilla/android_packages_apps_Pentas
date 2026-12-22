@@ -24,6 +24,15 @@ import org.yasvara.pentas.overlay.monitor.ProcessUsage
 import org.yasvara.pentas.thermal.KernelNodeIO
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
+
+/** Live storage I/O throughput snapshot (MB/s) sampled from UFS/block stats. */
+data class IoSnapshot(
+    val readMbps: Float = 0f,
+    val writeMbps: Float = 0f,
+    val totalMbps: Float = 0f,
+    val history: List<Float> = emptyList(),
+)
 
 /** One cluster's live DVFS state. `scalingMax < hwMax` ⇒ a thermal ceiling is in force. */
 data class ClusterSnap(
@@ -51,6 +60,8 @@ data class TelemetrySnapshot(
     val gpuTempC: Float = 0f,                        // max over gpu-typed zones
     val gpuHeat: Float = 0f,
     val gpuCeilingCapped: Boolean = false,
+    val gpuMemMb: Int = 0,                           // live KGSL/GPU memory allocation (MB)
+    val gpuMemHistory: List<Float> = emptyList(),    // rolling GPU memory history (MB)
     val thermalHeadroomReduced: Boolean = false,     // chip-fact: any ceiling pulled
     val ddrTempC: Float = 0f,
     val batteryTempC: Float = 0f,
@@ -65,6 +76,7 @@ data class TelemetrySnapshot(
     val gpuUsageHistory: List<Int> = emptyList(),    // 60-sample ring from pantaud
     val cpuClusters: List<ClusterSnap> = emptyList(),
     val net: NetSnapshot = NetSnapshot(),
+    val io: IoSnapshot = IoSnapshot(),
     val tickMs: Long = 0,
 )
 
@@ -123,12 +135,46 @@ class TelemetryBus @Inject constructor(
     private var gpuTripRef = 0f
     private var tripRefreshIn = 0
 
+    // Lightweight auxiliary sysfs telemetry (GPU mem), sampled strictly on IO.
+    private var gpuMemProbed = false
+    private var gpuMemPath: String? = null
+    private val gpuMemHist = ArrayDeque<Float>(GPU_HIST)
+    private val ioHist = ArrayDeque<Float>(IO_HIST)
+    @Volatile private var ioConsumerActive: Boolean = false
+    @Volatile private var lastGpuMemMb: Int = 0
+    @Volatile private var lastGpuMemHistory: List<Float> = emptyList()
+    @Volatile private var lastIoSnapshot: IoSnapshot = IoSnapshot()
+
+    /**
+     * Demand-driven Storage I/O gating: enables `pantaud`'s `mask::IO` (`/proc/vmstat`) ONLY
+     * while the I/O tile is pinned or expanded — zero syscalls & zero overhead otherwise.
+     */
+    fun setIoConsumerActive(active: Boolean) {
+        if (ioConsumerActive == active) return
+        ioConsumerActive = active
+        if (!active) {
+            synchronized(lock) {
+                ioHist.clear()
+                lastIoSnapshot = IoSnapshot()
+            }
+        }
+        synchronized(lock) {
+            if (refs > 0 && usingNative) {
+                pantau.setConsumers(currentConsumerMask())
+            }
+        }
+    }
+
+    private fun currentConsumerMask(): Long =
+        if (ioConsumerActive) PantauClient.MASK_PANEL_HOME or PantauClient.MASK_IO
+        else PantauClient.MASK_PANEL_HOME
+
     /** Ref-counted start: pulls an instant snapshot immediately when opening Pentas (0 ms delay!). */
     fun start() = synchronized(lock) {
         if (refs++ == 0) {
             // Fast non-blocking read if already mapped so first Compose frame already has live data!
             if (pantau.isConnected) {
-                pantau.read()?.let(::publishNativeFrame)
+                pantau.read()?.let { publishNativeFrame(it, sampleAux = false) }
             }
             job = scope.launch { loop() }
         }
@@ -147,12 +193,12 @@ class TelemetryBus @Inject constructor(
 
     private suspend fun loop() {
         if (pantau.isNativeDaemonInstalled) {
-            pantau.ensureConnected(PantauClient.MASK_PANEL_HOME)
+            pantau.ensureConnected(currentConsumerMask())
             usingNative = true
             nativeLoop()
             return
         }
-        if (pantau.ensureConnected(PantauClient.MASK_PANEL_HOME)) {
+        if (pantau.ensureConnected(currentConsumerMask())) {
             usingNative = true
             nativeLoop()
             return
@@ -188,9 +234,9 @@ class TelemetryBus @Inject constructor(
                 if (stalePolls >= 5) {
                     stalePolls = 0
                     if (!pantau.checkServiceIdentity()) {
-                        pantau.ensureConnected(PantauClient.MASK_PANEL_HOME)
+                        pantau.ensureConnected(currentConsumerMask())
                     } else {
-                        pantau.setConsumers(PantauClient.MASK_PANEL_HOME)
+                        pantau.setConsumers(currentConsumerMask())
                     }
                 }
                 delay(NATIVE_POLL_MS)
@@ -200,7 +246,7 @@ class TelemetryBus @Inject constructor(
             if (frame == null) {
                 lastSeq = -1
                 stalePolls = 0
-                val reconnected = pantau.ensureConnected(PantauClient.MASK_PANEL_HOME)
+                val reconnected = pantau.ensureConnected(currentConsumerMask())
                 if (!reconnected) {
                     if (!pantau.isNativeDaemonInstalled) {
                         usingNative = false
@@ -230,9 +276,32 @@ class TelemetryBus @Inject constructor(
         }
     }
 
-    private fun publishNativeFrame(f: PantauFrame) {
+    private fun publishNativeFrame(f: PantauFrame, sampleAux: Boolean = true) {
+        if (sampleAux) sampleAuxTelemetry()
+        val ioSnap = if (ioConsumerActive) {
+            val readMbps = f.ioReadKbps / 1024f
+            val writeMbps = f.ioWriteKbps / 1024f
+            val totalMbps = readMbps + writeMbps
+            synchronized(lock) {
+                ioHist.addLast(totalMbps)
+                while (ioHist.size > IO_HIST) ioHist.removeFirst()
+                IoSnapshot(
+                    readMbps = readMbps,
+                    writeMbps = writeMbps,
+                    totalMbps = totalMbps,
+                    history = ioHist.toList(),
+                ).also { lastIoSnapshot = it }
+            }
+        } else {
+            lastIoSnapshot
+        }
         nativeFpsTaskId = f.fpsTaskId
-        _snapshot.value = f.telemetry
+        _snapshot.value = f.telemetry.copy(
+            batteryPowerW = normalizePowerW(f.telemetry.batteryPowerW),
+            gpuMemMb = lastGpuMemMb,
+            gpuMemHistory = lastGpuMemHistory,
+            io = ioSnap,
+        )
         _netSnapshot.value = f.net
         if (f.fpsHistory.isNotEmpty()) {
             _fpsHistory.value = f.fpsHistory
@@ -297,8 +366,9 @@ class TelemetryBus @Inject constructor(
         val batTemp = profile.batteryTempPath?.let { readTempC(it, deci = true) } ?: 0f
         val curUa = profile.batteryCurrentNowPath?.let { KernelNodeIO.readLong(it) } ?: 0L
         val volUv = profile.batteryVoltageNowPath?.let { KernelNodeIO.readLong(it) } ?: 0L
-        val powerW = if (volUv > 0)
-            (kotlin.math.abs(curUa.toDouble() * volUv.toDouble()) / 1_000_000_000_000.0).toFloat() else 0f
+        val rawPowerW = if (volUv > 0)
+            (abs(curUa.toDouble() * volUv.toDouble()) / 1_000_000_000_000.0).toFloat() else 0f
+        val powerW = normalizePowerW(rawPowerW)
         val cap = profile.batteryCapacityPath?.let { KernelNodeIO.readInt(it) } ?: 0
 
         val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
@@ -311,6 +381,8 @@ class TelemetryBus @Inject constructor(
         gpuHist.addLast(gpuUsage)
         while (gpuHist.size > GPU_HIST) gpuHist.removeFirst()
 
+        sampleAuxTelemetry(now)
+
         return TelemetrySnapshot(
             cpuUsageTotal = cpu.total,
             cpuUsagePerCluster = clusterUsage,
@@ -321,6 +393,7 @@ class TelemetryBus @Inject constructor(
             cpuTempC = cpuTemp, cpuHeat = cpuHeat, cpuCeilingCapped = cpuCeiling,
             gpuUsage = gpuUsage, gpuFreqMhz = gpuFreqMhz, gpuCapHz = gpuScalingMax,
             gpuTempC = gpuTemp, gpuHeat = gpuHeat, gpuCeilingCapped = gpuCeiling,
+            gpuMemMb = lastGpuMemMb, gpuMemHistory = lastGpuMemHistory,
             thermalHeadroomReduced = cpuCeiling || gpuCeiling,
             ddrTempC = ddrTemp,
             batteryTempC = batTemp, batteryPowerW = powerW,
@@ -331,6 +404,7 @@ class TelemetryBus @Inject constructor(
             gpuUsageHistory = gpuHist.toList(),
             cpuClusters = clusterSnaps,
             net = _netSnapshot.value,
+            io = lastIoSnapshot,
             tickMs = now,
         )
     }
@@ -473,16 +547,56 @@ class TelemetryBus @Inject constructor(
 
     private fun coreCurPath(i: Int) = "/sys/devices/system/cpu/cpu$i/cpufreq/scaling_cur_freq"
 
+    /** Normalizes sub-0.05 W noise and IEEE-754 `-0.0f` to positive `0f` so `-0.0 W` never renders. */
+    private fun normalizePowerW(w: Float): Float =
+        if (!w.isFinite() || abs(w) < POWER_ZERO_EPSILON_W) 0f else w
+
+    /** Samples GPU memory (KGSL) on the IO coroutine (Storage I/O comes natively from pantaud). */
+    private fun sampleAuxTelemetry(@Suppress("UNUSED_PARAMETER") nowMs: Long = 0L) {
+        val memMb = readGpuMemMb()
+        if (gpuMemPath != null) {
+            gpuMemHist.addLast(memMb.toFloat())
+            while (gpuMemHist.size > GPU_HIST) gpuMemHist.removeFirst()
+            lastGpuMemMb = memMb
+            lastGpuMemHistory = gpuMemHist.toList()
+        }
+    }
+
+    private fun readGpuMemMb(): Int {
+        if (!gpuMemProbed) {
+            gpuMemProbed = true
+            for (candidate in GPU_MEM_CANDIDATES) {
+                val v = KernelNodeIO.readLong(candidate)
+                if (v != null && v >= 0L) {
+                    gpuMemPath = candidate
+                    return ((v + 524_288L) / 1_048_576L).toInt().coerceAtLeast(0)
+                }
+            }
+            return 0
+        }
+        val path = gpuMemPath ?: return 0
+        val bytes = KernelNodeIO.readLong(path) ?: return lastGpuMemMb
+        return ((bytes + 524_288L) / 1_048_576L).toInt().coerceAtLeast(0)
+    }
+
     companion object {
         private const val TICK_MS = 1000L
         private const val WARMUP_MS = 180L
         private const val NATIVE_POLL_MS = 500L
         private const val MAX_CORES = 16
         private const val GPU_HIST = 30
+        private const val IO_HIST = 30
+        private const val POWER_ZERO_EPSILON_W = 0.05f
         private const val TRIP_REFRESH_TICKS = 30
         private const val CPU_TRIP_FALLBACK = 95f
         private const val GPU_TRIP_FALLBACK = 95f
         private const val GIB = 1_073_741_824f
         private val WHITESPACE = Regex("\\s+")
+        private val GPU_MEM_CANDIDATES = arrayOf(
+            "/sys/class/kgsl/kgsl/page_alloc",
+            "/sys/class/kgsl/kgsl/mapped",
+            "/sys/class/kgsl/kgsl-3d0/gpu_mem",
+            "/sys/class/kgsl/kgsl-3d0/page_alloc",
+        )
     }
 }

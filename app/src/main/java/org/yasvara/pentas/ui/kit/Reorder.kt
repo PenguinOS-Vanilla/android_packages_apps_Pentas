@@ -9,9 +9,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -49,7 +49,7 @@ class LinearReorderState(
         internal set
     var dragY by mutableFloatStateOf(0f)
         internal set
-    internal val spans = mutableStateMapOf<String, Int>()
+    internal val spans = HashMap<String, Int>()
 
     val isDragging: Boolean get() = draggingId != null && lifted
 
@@ -102,7 +102,8 @@ fun Modifier.floatingReorderItem(
 ): Modifier {
     val haptics = LocalPentasHaptics.current
     val density = LocalDensity.current
-    val crossPx = with(density) { crossAxisThreshold.toPx() }
+    val crossPx = remember(density, crossAxisThreshold) { with(density) { crossAxisThreshold.toPx() } }
+    val latestCrossPx by rememberUpdatedState(crossPx)
     val latestIds by rememberUpdatedState(ids)
     val latestSwap by rememberUpdatedState(onSwap)
     val latestCommit by rememberUpdatedState(onCommit)
@@ -110,9 +111,11 @@ fun Modifier.floatingReorderItem(
     val latestCrossDrop by rememberUpdatedState(onCrossAxisDrop)
     val latestEdge by rememberUpdatedState(onEdgeHover)
 
-    val isActive = state.draggingId == id && state.lifted
-    val scale by animateFloatAsState(if (isActive) floatScale else 1f, Kit.fast(), label = "dragScale")
-    val elevation by animateDpAsState(if (isActive) floatElevation else 0.dp, Kit.fast(), label = "dragElev")
+    val isActive by remember(state, id) {
+        derivedStateOf { state.draggingId == id && state.lifted }
+    }
+    val scaleState = animateFloatAsState(if (isActive) floatScale else 1f, Kit.fast(), label = "dragScale")
+    val elevationState = animateDpAsState(if (isActive) floatElevation else 0.dp, Kit.fast(), label = "dragElev")
 
     return this
         .onSizeChanged { size ->
@@ -120,18 +123,23 @@ fun Modifier.floatingReorderItem(
         }
         .zIndex(if (isActive) 10f else 0f)
         .graphicsLayer {
+            val scale = scaleState.value
+            val elevPx = elevationState.value.toPx()
+            scaleX = scale
+            scaleY = scale
+            shadowElevation = elevPx
+            if (elevPx > 0f) {
+                this.shape = shape
+                clip = false
+            }
             if (isActive) {
                 translationX = state.dragX
                 translationY = state.dragY
-                scaleX = scale
-                scaleY = scale
-                shadowElevation = elevation.toPx()
-                this.shape = shape
-                clip = false
                 alpha = 0.96f
             } else {
-                scaleX = scale
-                scaleY = scale
+                translationX = 0f
+                translationY = 0f
+                alpha = 1f
             }
         }
         .pointerInput(id, state) {
@@ -151,7 +159,7 @@ fun Modifier.floatingReorderItem(
                 },
                 onDragEnd = {
                     val wasLifted = state.lifted
-                    val crossTriggered = wasLifted && latestCrossDrop != null && abs(totalCross) >= crossPx
+                    val crossTriggered = wasLifted && latestCrossDrop != null && abs(totalCross) >= latestCrossPx
                     state.reset()
                     when {
                         crossTriggered -> {

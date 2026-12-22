@@ -114,6 +114,13 @@ fun KelirCompare(pkg: String, onBack: () -> Unit, onDone: () -> Unit) {
     var lastOnMultiplier by remember(pkg) {
         mutableStateOf(luwesSettings.multiplier.takeIf { it >= LuwesSettings.MIN } ?: LuwesSettings.MIN)
     }
+    var lastOnTargetFps by remember(pkg) {
+        mutableStateOf(
+            luwesSettings.targetFps.takeIf { it > 0 }
+                ?: LuwesSettings.targetFpsPresets(hz).lastOrNull()
+                ?: 120,
+        )
+    }
     var luwesStatusText by remember(pkg) { mutableStateOf<String?>(null) }
     var luwesRestart by remember(pkg) { mutableStateOf(false) }
 
@@ -138,7 +145,11 @@ fun KelirCompare(pkg: String, onBack: () -> Unit, onDone: () -> Unit) {
     }
 
     fun applyLuwes(next: LuwesSettings) {
-        if (next.on) lastOnMultiplier = next.multiplier
+        if (next.pacing == LuwesSettings.PacingMode.MULTIPLIER && next.multiplier >= LuwesSettings.MIN) {
+            lastOnMultiplier = next.multiplier
+        } else if (next.pacing == LuwesSettings.PacingMode.TARGET_FPS && next.targetFps > 0) {
+            lastOnTargetFps = next.targetFps
+        }
         luwesSettings = next
         luwes.set(pkg, next)
         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -184,7 +195,11 @@ fun KelirCompare(pkg: String, onBack: () -> Unit, onDone: () -> Unit) {
         val rightLabel = buildString {
             append(slots.running?.let { "Kelir · Slot ${slots.active + 1}" } ?: "Kelir off")
             if (luwesAvailable && luwesSettings.on) {
-                append(" · FG ${LuwesSettings.effective(luwesSettings.multiplier, hz)}×")
+                if (luwesSettings.pacing == LuwesSettings.PacingMode.TARGET_FPS) {
+                    append(" · FG ${luwesSettings.targetFps}fps")
+                } else {
+                    append(" · FG ${LuwesSettings.effective(luwesSettings.multiplier, hz)}×")
+                }
             }
         }
         Row(
@@ -253,6 +268,7 @@ fun KelirCompare(pkg: String, onBack: () -> Unit, onDone: () -> Unit) {
                 luwesAvailable = luwesAvailable,
                 luwesSettings = luwesSettings,
                 lastOnMultiplier = lastOnMultiplier,
+                lastOnTargetFps = lastOnTargetFps,
                 hz = hz,
                 luwesStatus = luwesStatusText,
                 luwesRestart = luwesRestart,
@@ -296,6 +312,7 @@ private fun CompareRightCard(
     luwesAvailable: Boolean,
     luwesSettings: LuwesSettings,
     lastOnMultiplier: Int,
+    lastOnTargetFps: Int,
     hz: Float,
     luwesStatus: String?,
     luwesRestart: Boolean,
@@ -401,28 +418,135 @@ private fun CompareRightCard(
                     }
                 } else {
                     Block(padding = 8.dp) {
+                        val isTarget = luwesSettings.pacing == LuwesSettings.PacingMode.TARGET_FPS
+                        val selectedMult = if (!isTarget && luwesSettings.on) {
+                            LuwesSettings.effective(luwesSettings.multiplier, hz)
+                        } else {
+                            LuwesSettings.OFF
+                        }
+                        val selectedTarget = if (isTarget && luwesSettings.on) {
+                            luwesSettings.targetFps
+                        } else {
+                            0
+                        }
                         SwitchRow(
                             "Frame Gen A/B",
                             checked = luwesSettings.on,
                             onChange = { on ->
-                                val mult = if (on) lastOnMultiplier.coerceAtLeast(LuwesSettings.MIN) else LuwesSettings.OFF
-                                onLuwesChange(luwesSettings.copy(multiplier = mult))
+                                if (on) {
+                                    if (isTarget) {
+                                        onLuwesChange(
+                                            luwesSettings.copy(
+                                                pacing = LuwesSettings.PacingMode.TARGET_FPS,
+                                                multiplier = LuwesSettings.OFF,
+                                                targetFps = lastOnTargetFps.coerceAtLeast(30),
+                                            ),
+                                        )
+                                    } else {
+                                        onLuwesChange(
+                                            luwesSettings.copy(
+                                                pacing = LuwesSettings.PacingMode.MULTIPLIER,
+                                                multiplier = lastOnMultiplier.coerceAtLeast(LuwesSettings.MIN),
+                                                targetFps = 0,
+                                                capReal = false,
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    onLuwesChange(
+                                        luwesSettings.copy(
+                                            multiplier = LuwesSettings.OFF,
+                                            targetFps = 0,
+                                            capReal = false,
+                                        ),
+                                    )
+                                }
                             },
                         )
-                        val selected = if (luwesSettings.on) LuwesSettings.effective(luwesSettings.multiplier, hz) else LuwesSettings.OFF
                         Segmented(
-                            options = listOf("Off" to LuwesSettings.OFF) + LuwesSettings.multipliers(hz).map { "$it×" to it },
-                            selected = selected,
-                            onSelect = { onLuwesChange(luwesSettings.copy(multiplier = it)) },
-                            height = 28.dp,
+                            options = listOf(
+                                "Multiplier" to LuwesSettings.PacingMode.MULTIPLIER,
+                                "Target FPS" to LuwesSettings.PacingMode.TARGET_FPS,
+                            ),
+                            selected = luwesSettings.pacing,
+                            onSelect = { nextPacing ->
+                                if (nextPacing == luwesSettings.pacing) return@Segmented
+                                if (nextPacing == LuwesSettings.PacingMode.TARGET_FPS) {
+                                    onLuwesChange(
+                                        luwesSettings.copy(
+                                            pacing = LuwesSettings.PacingMode.TARGET_FPS,
+                                            multiplier = LuwesSettings.OFF,
+                                            targetFps = if (luwesSettings.on) lastOnTargetFps else 0,
+                                        ),
+                                    )
+                                } else {
+                                    onLuwesChange(
+                                        luwesSettings.copy(
+                                            pacing = LuwesSettings.PacingMode.MULTIPLIER,
+                                            multiplier = if (luwesSettings.on) lastOnMultiplier.coerceAtLeast(LuwesSettings.MIN) else LuwesSettings.OFF,
+                                            targetFps = 0,
+                                            capReal = false,
+                                        ),
+                                    )
+                                }
+                            },
+                            height = 26.dp,
                         )
+                        if (!isTarget) {
+                            Segmented(
+                                options = listOf("Off" to LuwesSettings.OFF) + LuwesSettings.multipliers(hz).map { "$it×" to it },
+                                selected = selectedMult,
+                                onSelect = {
+                                    onLuwesChange(
+                                        luwesSettings.copy(
+                                            pacing = LuwesSettings.PacingMode.MULTIPLIER,
+                                            multiplier = it,
+                                            targetFps = 0,
+                                            capReal = false,
+                                        ),
+                                    )
+                                },
+                                height = 28.dp,
+                            )
+                        } else {
+                            Segmented(
+                                options = listOf("Off" to 0) + LuwesSettings.targetFpsPresets(hz).map { "$it" to it },
+                                selected = selectedTarget,
+                                onSelect = {
+                                    onLuwesChange(
+                                        luwesSettings.copy(
+                                            pacing = LuwesSettings.PacingMode.TARGET_FPS,
+                                            multiplier = LuwesSettings.OFF,
+                                            targetFps = it,
+                                            capReal = if (it == 0) false else luwesSettings.capReal,
+                                        ),
+                                    )
+                                },
+                                height = 28.dp,
+                            )
+                        }
                         if (luwesSettings.on) {
+                            if (isTarget) {
+                                SwitchRow(
+                                    "Cap real FPS (power)",
+                                    checked = luwesSettings.capReal,
+                                    onChange = { onLuwesChange(luwesSettings.copy(capReal = it)) },
+                                )
+                            }
                             SettingRow(
                                 "Cadence",
-                                value = "${LuwesSettings.cadence(selected, hz)} fps",
+                                value = if (isTarget) {
+                                    if (luwesSettings.capReal) "→ ${luwesSettings.targetFps} fps (capped)" else "→ ${luwesSettings.targetFps} fps"
+                                } else {
+                                    "${selectedMult}× uncapped"
+                                },
                             )
                             Segmented(
-                                options = listOf("Extrapolate" to Mode.EXTRAPOLATE, "Interpolate" to Mode.INTERPOLATE),
+                                options = listOf(
+                                    "Extrap" to Mode.EXTRAPOLATE,
+                                    "Interp" to Mode.INTERPOLATE,
+                                    "Dynamic" to Mode.DYNAMIC,
+                                ),
                                 selected = luwesSettings.mode,
                                 onSelect = { onLuwesChange(luwesSettings.copy(mode = it)) },
                                 height = 26.dp,

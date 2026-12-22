@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.yasvara.pentas.Pentas
 import org.yasvara.pentas.cache.AppIconCache
 import org.yasvara.pentas.cache.BannerBitmapCache
 import org.yasvara.pentas.charging.ChargingProfileRepository
@@ -72,6 +73,9 @@ class SessionService : Hilt_SessionService() {
 
     private val binder = Binder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PentasSessionIO").apply { isDaemon = true }
+    }
     private val wifiLock by lazy { WifiLowLatencyLock(this) }
     private var bound: Uri? = null
     private var statsJob: Job? = null
@@ -90,6 +94,7 @@ class SessionService : Hilt_SessionService() {
     }
 
     override fun onBind(intent: Intent): IBinder {
+        (application as? Pentas)?.onSessionBound()
         val uri = intent.data
         val pkg = uri?.takeIf { it.scheme == SCHEME && it.host == HOST }?.lastPathSegment
         if (pkg == null) {
@@ -104,7 +109,11 @@ class SessionService : Hilt_SessionService() {
 
     override fun onUnbind(intent: Intent): Boolean {
         // A newer session binds before the old one is dropped; only the current unbind ends it.
-        if (intent.data == bound) { bound = null; stop() }
+        if (intent.data == bound) {
+            bound = null
+            stop()
+            (application as? Pentas)?.onSessionEnded()
+        }
         return false
     }
 
@@ -118,7 +127,11 @@ class SessionService : Hilt_SessionService() {
         Log.i(TAG, "Start ${SidebarMode.toString(mode)} $pkg")
         session.start(pkg, mode)
         tweaks.restore()
-        if (mode == SidebarMode.MODE_GAME) startGame(pkg)
+        if (mode == SidebarMode.MODE_GAME) {
+            startGame(pkg)
+        } else if (mode == SidebarMode.MODE_VIDEO) {
+            ioExecutor.execute { perApp.applySession(pkg, isGame = false) }
+        }
         sidebar.start(pkg, mode)
         publish(pkg, mode)
     }
@@ -127,12 +140,14 @@ class SessionService : Hilt_SessionService() {
     private fun startGame(pkg: String) {
         runCatching { luwes.onSessionStart(pkg) }
         setBoost(true)
-        io.setProp(PROP_SCHED_LIB, pkg)
         tweaks.apply()
-        perApp.applySession(pkg)
-        perf.applyForGame(pkg)
+        ioExecutor.execute {
+            io.setProp(PROP_SCHED_LIB, pkg)
+            perApp.applySession(pkg, isGame = true)
+            perf.applyForGame(pkg)
+            charging.applyActiveProfile(pkg)
+        }
         touch.onGameStart(pkg)
-        charging.applyActiveProfile(pkg)
         wifiLock.acquire(pkg)
         network.start()
         widgets.start()
@@ -145,15 +160,17 @@ class SessionService : Hilt_SessionService() {
         widgets.stop()
         network.stop()
         wifiLock.release()
-        charging.applyActiveProfile(null)
         touch.onGameStop()
-        perf.applyGlobal()
-        perApp.clearSession(pkg)
+        ioExecutor.execute {
+            charging.applyActiveProfile(null)
+            perf.applyGlobal()
+            perApp.clearSession(pkg)
+            io.setProp(PROP_SCHED_LIB, "none")
+        }
         // Hide HUD is for one session's footage, never the next start, unless it was asked
         // while the game ran unarmed and waits for that start.
         pkg?.let { runCatching { luwes.onSessionEnd(it) } }
         tweaks.restore()
-        io.setProp(PROP_SCHED_LIB, "none")
         setBoost(false)
     }
 
@@ -161,7 +178,13 @@ class SessionService : Hilt_SessionService() {
     private fun changeMode(mode: Int) {
         if (session.mode == mode) return
         val pkg = session.currentPackage ?: return
+        val wasVideo = session.mode == SidebarMode.MODE_VIDEO
         session.start(pkg, mode)
+        if (mode == SidebarMode.MODE_VIDEO && !wasVideo) {
+            ioExecutor.execute { perApp.applySession(pkg, isGame = false) }
+        } else if (wasVideo && mode != SidebarMode.MODE_VIDEO) {
+            ioExecutor.execute { perApp.clearSession(pkg) }
+        }
         sidebar.modeChanged(mode)
     }
 
@@ -169,7 +192,11 @@ class SessionService : Hilt_SessionService() {
         val pkg = session.currentPackage ?: return
         Log.i(TAG, "Stop $pkg")
         sidebar.end()
-        if (session.isGame) stopGame(pkg)
+        if (session.isGame) {
+            stopGame(pkg)
+        } else {
+            ioExecutor.execute { perApp.clearSession(pkg) }
+        }
         fps.reset()
         session.stop()
         publish(null, SidebarMode.MODE_NONE)
@@ -204,9 +231,11 @@ class SessionService : Hilt_SessionService() {
     }
 
     /** Read by Laras's Pentas tile: the live app and the last game played. */
-    private fun publish(live: String?, mode: Int) = runCatching {
-        Settings.System.putString(contentResolver, KEY_SESSION_LIVE, live.orEmpty())
-        if (live != null && mode == SidebarMode.MODE_GAME) Settings.System.putString(contentResolver, KEY_LAST_GAME, live)
+    private fun publish(live: String?, mode: Int) = ioExecutor.execute {
+        runCatching {
+            Settings.System.putString(contentResolver, KEY_SESSION_LIVE, live.orEmpty())
+            if (live != null && mode == SidebarMode.MODE_GAME) Settings.System.putString(contentResolver, KEY_LAST_GAME, live)
+        }
     }
 
     override fun onDestroy() {
@@ -215,6 +244,8 @@ class SessionService : Hilt_SessionService() {
         banners.evictAll()
         icons.clear()
         scope.cancel()
+        ioExecutor.shutdown()
+        (application as? Pentas)?.onSessionEnded()
         super.onDestroy()
     }
 

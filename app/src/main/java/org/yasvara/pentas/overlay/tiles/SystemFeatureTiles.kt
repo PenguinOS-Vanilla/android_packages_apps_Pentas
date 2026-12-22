@@ -19,7 +19,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import kotlinx.coroutines.delay
 
 // Platform toggles built on public or AOSP-standard APIs; offered only when the hardware exists.
@@ -155,28 +158,60 @@ class FlashlightTile(
     }
 }
 
-// ── Do Not Disturb ─────────────────────────────────────────────────────────
+// ── Game Do Not Disturb (session-scoped, isolated from global System DND) ──
 
+/**
+ * Tap toggles session-scoped Game DND on/off (using the configured [AppSettings.gameDndMode],
+ * defaulting to [org.yasvara.pentas.data.GameDndMode.NO_BANNER] when configured as Off).
+ * Long-press cycles through `No Banner → Vibrate → Silent → Off` live mid-game.
+ */
 class DndTile(
     override val id: String,
     override val label: String,
     override val icon: Int,
     private val context: Context,
-) : SystemToggleTile(id, label, icon) {
-    private val nm by lazy { context.getSystemService(android.app.NotificationManager::class.java) }
+    private val tweaks: org.yasvara.pentas.session.SessionTweaks,
+    private val appSettings: org.yasvara.pentas.data.AppSettings,
+) : TileAction {
+    override val group: String get() = QS_GROUP_SYSTEM
 
-    override fun readEnabled(): Boolean {
-        val filter = runCatching { nm.currentInterruptionFilter }
-            .getOrDefault(android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
-        return filter != android.app.NotificationManager.INTERRUPTION_FILTER_UNKNOWN &&
-            filter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL
+    @Composable
+    override fun observeEnabled(): State<Boolean> {
+        val activeMode by tweaks.activeGameDndMode.collectAsState()
+        return remember(activeMode) { mutableStateOf(activeMode != org.yasvara.pentas.data.GameDndMode.OFF.value) }
     }
 
-    override fun writeEnabled(enabled: Boolean) {
-        nm.setInterruptionFilter(
-            if (enabled) android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY
-            else android.app.NotificationManager.INTERRUPTION_FILTER_ALL
-        )
+    override fun toggle() {
+        val current = org.yasvara.pentas.data.GameDndMode.fromValue(tweaks.activeGameDndMode.value)
+        val next = if (current == org.yasvara.pentas.data.GameDndMode.OFF) {
+            val preferred = org.yasvara.pentas.data.GameDndMode.fromValue(appSettings.gameDndMode)
+            if (preferred == org.yasvara.pentas.data.GameDndMode.OFF) {
+                org.yasvara.pentas.data.GameDndMode.NO_BANNER
+            } else {
+                preferred
+            }
+        } else {
+            org.yasvara.pentas.data.GameDndMode.OFF
+        }
+        tweaks.setSessionGameDndMode(next)
+        android.widget.Toast.makeText(
+            context,
+            "Game DND: ${next.label}",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    override fun onLongClick() {
+        val entries = org.yasvara.pentas.data.GameDndMode.entries
+        val curIdx = entries.indexOfFirst { it.value == tweaks.activeGameDndMode.value }.coerceAtLeast(0)
+        val next = entries[(curIdx + 1) % entries.size]
+        appSettings.gameDndMode = next.value
+        tweaks.setSessionGameDndMode(next)
+        android.widget.Toast.makeText(
+            context,
+            "Game DND: ${next.label}",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
 }
 

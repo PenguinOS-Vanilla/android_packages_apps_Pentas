@@ -73,7 +73,14 @@ import org.yasvara.pentas.thermal.ThermalProfiles
 import org.yasvara.pentas.ui.kit.Glyph
 import org.yasvara.pentas.ui.kit.label
 import org.yasvara.pentas.ui.theme.ColorSource
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/** Formats battery wattage to 1 decimal place, clamping negative zero (e.g. -0.04f -> "0.0"). */
+fun formatWatts(powerW: Float): String {
+    val clamped = if (!powerW.isFinite() || abs(powerW) < 0.05f) 0f else powerW
+    return String.format("%.1f", clamped)
+}
 
 /** Opens Pentas per-game settings activity from any theme header. */
 fun openGameSettings(o: Overlay, context: Context) {
@@ -275,9 +282,9 @@ fun FloatingAppDockColumn(
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
             apps.forEach { app ->
                 val bmp = remember(app.packageName) { app.icon?.toBitmap(96, 96)?.asImageBitmap() }
-                val shape = RoundedCornerShape(cornerRadius)
                 var iconBounds by remember(app.packageName) { mutableStateOf<android.graphics.Rect?>(null) }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -316,7 +323,9 @@ fun FloatingAppDockColumn(
             }
         }
         if (showAllAppsButton) {
-            val btnShape = if (allAppsCircle) CircleShape else RoundedCornerShape(cornerRadius)
+            val btnShape = remember(allAppsCircle, cornerRadius) {
+                if (allAppsCircle) CircleShape else RoundedCornerShape(cornerRadius)
+            }
             Box(
                 Modifier
                     .padding(top = 6.dp)

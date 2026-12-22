@@ -32,7 +32,7 @@ android {
             signingConfig = signingConfigs.getByName("platform")
         }
         getByName("release") {
-            isDebuggable = true
+            isDebuggable = false
             signingConfig = signingConfigs.getByName("platform")
             isMinifyEnabled = false
             proguardFiles(

@@ -89,6 +89,8 @@ sealed interface TunerPreviewSpec {
         val hudProtection: Boolean,
         val qualcommAfme: Boolean,
         val panelHz: Int = 120,
+        val dynamic: Boolean = false,
+        val targetFps: Int = 0,
     ) : TunerPreviewSpec { override val key = PreviewKey.LUWES }
 
     @Immutable
@@ -379,18 +381,26 @@ private data class PreviewMeta(
 
 private fun TunerPreviewSpec.meta(): PreviewMeta = when (this) {
     is TunerPreviewSpec.Luwes -> {
-        val outFps = if (multiplier <= 0) 60 else min(panelHz, 60 * multiplier)
+        val outFps = if (targetFps > 0) min(panelHz, targetFps)
+            else if (multiplier <= 0) 60 else min(panelHz, 60 * multiplier)
+        val modeLabel = when {
+            dynamic -> "DYNAMIC"
+            extrapolate -> "EXTRAP"
+            else -> "INTERP"
+        }
+        val active = targetFps > 0 || multiplier > 0
         PreviewMeta(
             subsystem = "LUWES · FFXC #1",
             tag = "Live",
             title = "Frame Generation & HUD Guard",
-            canvasPill = if (multiplier <= 0) "OFF · 60 FPS NATIVE"
-                else "${multiplier}× ${if (extrapolate) "EXTRAP" else "INTERP"} · ${if (hudProtection) "HUD LOCKED" else "HUD UNGUARDED"}",
+            canvasPill = if (!active) "OFF · 60 FPS NATIVE"
+                else if (targetFps > 0) "${targetFps} FPS $modeLabel · ${if (hudProtection) "HUD LOCKED" else "HUD UNGUARDED"}"
+                else "${multiplier}× $modeLabel · ${if (hudProtection) "HUD LOCKED" else "HUD UNGUARDED"}",
             m1Label = "Cadence", m1Value = "$outFps fps",
             m2Label = "HUD layer", m2Value = if (hudProtection) "Lapis split" else "Warps",
-            m3Label = "Latency", m3Value = if (multiplier <= 0) "0 ms" else if (extrapolate) "Low lag" else "+1 frame",
-            warn = !extrapolate && multiplier > 0,
-            risk = !hudProtection && multiplier > 0,
+            m3Label = "Latency", m3Value = if (!active) "0 ms" else if (extrapolate) "Low lag" else if (dynamic) "Adaptive" else "+1 frame",
+            warn = !extrapolate && !dynamic && active,
+            risk = !hudProtection && active,
             desc = if (hudProtection)
                 "Lapis taps the 3D scene before UI passes so Luwes warps only 3D motion while keeping crosshairs and HUD razor-sharp."
             else
@@ -547,7 +557,11 @@ private fun DrawScope.drawLuwes(spec: TunerPreviewSpec.Luwes, t: Float, cs: Colo
 
     // Top cadence strip
     drawRoundRect(cs.surfaceContainer, Offset(pad, trackY), Size(w - pad * 2, trackH), CornerRadius(8.dp.toPx()))
-    val mult = if (spec.multiplier <= 0) 1 else spec.multiplier
+    val mult = when {
+        spec.multiplier > 0 -> spec.multiplier
+        spec.targetFps > 0 -> 2
+        else -> 1
+    }
     val slots = 8
     val slotW = (w - pad * 2 - 8.dp.toPx()) / slots
     val activeIdx = ((t * 0.08f * mult).toInt()).mod(slots)

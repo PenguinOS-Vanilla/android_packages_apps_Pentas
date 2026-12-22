@@ -52,6 +52,10 @@ class GamebarThemeRegistry @Inject constructor(
 ) {
     val all: List<GamebarTheme> = themes.sortedBy { it.sortOrder }
 
-    fun find(id: String): GamebarTheme =
-        all.firstOrNull { it.id == id } ?: all.first()
+    fun find(id: String): GamebarTheme {
+        val resolvedId = if (id == "oxygenos") "coloros" else id
+        return all.firstOrNull { it.id == resolvedId }
+            ?: all.firstOrNull { it.id == "yasvara" }
+            ?: all.first()
+    }
 }

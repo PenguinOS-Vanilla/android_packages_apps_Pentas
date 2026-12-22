@@ -7,8 +7,11 @@ package org.yasvara.pentas.ui.kit
 import android.graphics.Typeface
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +19,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -101,40 +107,127 @@ object Kit {
         )
     }
 
+    val CardShape: Shape = RoundedCornerShape(Card)
+    val TagShape: Shape = RoundedCornerShape(6.dp)
+    private val ConnectedTopShape: Shape = RoundedCornerShape(Card, Card, Inner, Inner)
+    private val ConnectedBottomShape: Shape = RoundedCornerShape(Inner, Inner, Card, Card)
+    private val ConnectedMidShape: Shape = RoundedCornerShape(Inner)
+    private val FastSpring: SpringSpec<Any> = spring(dampingRatio = 0.6f, stiffness = 800f)
+    private val DefaultSpring: SpringSpec<Any> = spring(dampingRatio = 0.8f, stiffness = 380f)
+
     /** Spring used for every press morph (fast spatial). */
-    fun <T> fast() = spring<T>(dampingRatio = 0.6f, stiffness = 800f)
+    @Suppress("UNCHECKED_CAST")
+    fun <T> fast(): SpringSpec<T> = FastSpring as SpringSpec<T>
 
     /** Spring for size/position changes (default spatial). */
-    fun <T> default() = spring<T>(dampingRatio = 0.8f, stiffness = 380f)
+    @Suppress("UNCHECKED_CAST")
+    fun <T> default(): SpringSpec<T> = DefaultSpring as SpringSpec<T>
 
     /** Corners for item [index] of [count] in a connected vertical group. */
     fun connected(index: Int, count: Int, outer: Dp = Card, inner: Dp = Inner): Shape {
+        if (outer == Card && inner == Inner) {
+            return when {
+                count <= 1 -> CardShape
+                index == 0 -> ConnectedTopShape
+                index == count - 1 -> ConnectedBottomShape
+                else -> ConnectedMidShape
+            }
+        }
         val top = if (index == 0) outer else inner
         val bottom = if (index == count - 1) outer else inner
         return RoundedCornerShape(top, top, bottom, bottom)
     }
 }
 
+private val GapArrangement = Arrangement.spacedBy(Kit.Gap)
+private val TightArrangement = Arrangement.spacedBy(2.dp)
+private val HeaderArrangement = Arrangement.spacedBy(8.dp)
+private val ItemArrangement = Arrangement.spacedBy(10.dp)
+
+private val SectionStyle by lazy { label(10.5.sp, 600) }
+private val TagStyle by lazy { label(10.sp, 600) }
+private val SplitLabelStyle by lazy { label(14.sp, 650) }
+private val SegSelectedStyle by lazy { label(11.5.sp, 650) }
+private val SegUnselectedStyle by lazy { label(11.5.sp, 500) }
+private val HelpActiveStyle by lazy { num(10.5.sp, 700) }
+private val HelpIdleStyle by lazy { num(10.5.sp, 600) }
+private val RowLabelStyle by lazy { label(12.5.sp) }
+private val RowValueStyle by lazy { num(12.sp, 500) }
+private val PageTitleStyle by lazy { label(15.sp, 600) }
+private val ListItemTitleSelectedStyle by lazy { label(13.sp, 600) }
+private val ListItemTitleStyle by lazy { label(13.sp, 550) }
+private val ListItemSubtitleStyle by lazy { label(11.sp) }
+
 fun label(size: TextUnit = 12.sp, weight: Int = 500) = TextStyle(
     fontFamily = Kit.Sans, fontSize = size, fontWeight = FontWeight(weight),
 )
 
 fun num(size: TextUnit, weight: Int = 600) = TextStyle(
-    fontFamily = Kit.Round, fontSize = size, fontWeight = FontWeight(weight),
+    fontFamily = Kit.Round,
+    fontSize = size,
+    fontWeight = FontWeight(weight),
+    fontFeatureSettings = "tnum",
 )
+
+/**
+ * Lightweight GPU-only tactile press-scale feedback using [graphicsLayer].
+ * Pass [interactionSource] to share press state with a sibling `clickable`/`combinedClickable`
+ * with zero extra pointer nodes, or omit it to track pointer presses non-destructively.
+ */
+@Composable
+fun Modifier.pressScale(
+    pressedScale: Float = 0.95f,
+    interactionSource: MutableInteractionSource? = null,
+    enabled: Boolean = true,
+): Modifier {
+    val src = interactionSource ?: remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = Kit.fast(),
+        label = "pressScale",
+    )
+    val tracker = if (interactionSource == null && enabled) {
+        Modifier.pointerInput(src) {
+            awaitPointerEventScope {
+                while (true) {
+                    val down = awaitPointerEvent(PointerEventPass.Initial)
+                    if (down.changes.any { it.pressed }) {
+                        val press = PressInteraction.Press(down.changes.first().position)
+                        src.tryEmit(press)
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.none { it.pressed }) {
+                                src.tryEmit(PressInteraction.Release(press))
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+    return this.then(tracker).graphicsLayer {
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
+    }
+}
 
 /** A tonal surface block. [shape] lets callers join blocks into a connected group. */
 @Composable
 fun Block(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(Kit.Card),
+    shape: Shape = Kit.CardShape,
     color: Color = MaterialTheme.colorScheme.surfaceContainer,
     padding: Dp = 10.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier.fillMaxWidth().clip(shape).background(color).padding(padding),
-        verticalArrangement = Arrangement.spacedBy(Kit.Gap),
+        verticalArrangement = GapArrangement,
         content = content,
     )
 }
@@ -144,7 +237,7 @@ fun Block(
 fun Section(text: String, modifier: Modifier = Modifier) {
     Text(
         text, modifier.padding(start = 4.dp, top = 4.dp),
-        style = label(10.5.sp, 600), color = MaterialTheme.colorScheme.primary,
+        style = SectionStyle, color = MaterialTheme.colorScheme.primary,
     )
 }
 
@@ -154,10 +247,10 @@ fun Tag(text: String, warn: Boolean = false, risk: Boolean = false) {
     val cs = MaterialTheme.colorScheme
     Text(
         text,
-        Modifier.clip(RoundedCornerShape(6.dp))
+        Modifier.clip(Kit.TagShape)
             .background(when { risk -> cs.errorContainer; warn -> cs.tertiaryContainer; else -> cs.surfaceContainerHighest })
             .padding(horizontal = 6.dp, vertical = 1.dp),
-        style = label(10.sp, 600),
+        style = TagStyle,
         color = when { risk -> cs.onErrorContainer; warn -> cs.onTertiaryContainer; else -> cs.onSurfaceVariant },
     )
 }
@@ -188,7 +281,7 @@ fun RoundButton(
     val radius by animateDpAsState(if (pressed) size / 4 else size / 2, Kit.fast(), label = "r")
     val bg by animateColorAsState(if (active) cs.primary else cs.surfaceContainerHigh, label = "bg")
     Box(
-        modifier.size(size).clip(RoundedCornerShape(radius)).background(bg)
+        modifier.size(size).pressScale(0.94f, src).clip(RoundedCornerShape(radius)).background(bg)
             .combinedClickable(
                 src,
                 null,
@@ -230,9 +323,9 @@ fun SplitActionButton(
     val inner1 by animateDpAsState(if (p1) 12.dp else 6.dp, Kit.fast(), label = "sp1")
     val inner2 by animateDpAsState(if (p2) 14.dp else 6.dp, Kit.fast(), label = "sp2")
     val outer = height / 2
-    Row(modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(modifier.height(height), horizontalArrangement = TightArrangement) {
         Row(
-            Modifier.fillMaxHeight().clip(RoundedCornerShape(outer, inner1, inner1, outer))
+            Modifier.fillMaxHeight().pressScale(0.96f, src1).clip(RoundedCornerShape(outer, inner1, inner1, outer))
                 .background(cs.primary)
                 .clickable(src1, null, role = Role.Button) {
                     haptics.play(HapticToken.SuccessCelebration)
@@ -240,13 +333,13 @@ fun SplitActionButton(
                 }
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = GapArrangement,
         ) {
             Glyph(primaryIcon, cs.onPrimary, 18.dp)
-            Text(primaryLabel, style = label(14.sp, 650), color = cs.onPrimary, maxLines = 1)
+            Text(primaryLabel, style = SplitLabelStyle, color = cs.onPrimary, maxLines = 1)
         }
         Box(
-            Modifier.size(height).clip(RoundedCornerShape(inner2, outer, outer, inner2))
+            Modifier.size(height).pressScale(0.94f, src2).clip(RoundedCornerShape(inner2, outer, outer, inner2))
                 .background(cs.surfaceContainerHigh)
                 .clickable(src2, null, role = Role.Button) {
                     haptics.play(HapticToken.TapLight)
@@ -271,13 +364,13 @@ fun FloatingPillBar(
     if (vertical) {
         Column(
             modifier.clip(CircleShape).background(bg).padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = GapArrangement,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) { content() }
     } else {
         Row(
             modifier.clip(CircleShape).background(bg).padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = GapArrangement,
             verticalAlignment = Alignment.CenterVertically,
         ) { content() }
     }
@@ -287,11 +380,13 @@ fun FloatingPillBar(
 @Composable
 fun segmentShape(index: Int, count: Int, selected: Boolean, outer: Dp): Shape {
     val r by animateDpAsState(if (selected) outer else 6.dp, Kit.fast(), label = "seg")
-    return when {
-        selected -> RoundedCornerShape(r)
-        index == 0 -> RoundedCornerShape(outer, r, r, outer)
-        index == count - 1 -> RoundedCornerShape(r, outer, outer, r)
-        else -> RoundedCornerShape(r)
+    return remember(index, count, selected, outer, r) {
+        when {
+            selected -> RoundedCornerShape(r)
+            index == 0 -> RoundedCornerShape(outer, r, r, outer)
+            index == count - 1 -> RoundedCornerShape(r, outer, outer, r)
+            else -> RoundedCornerShape(r)
+        }
     }
 }
 
@@ -310,17 +405,21 @@ fun <T> Segmented(
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
-    Row(modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    val indication = LocalIndication.current
+    Row(modifier.fillMaxWidth().height(height), horizontalArrangement = TightArrangement) {
         options.forEachIndexed { i, (text, value) ->
             val on = value == selected
             val ok = enabled(value)
+            val src = remember { MutableInteractionSource() }
             val shape = segmentShape(i, options.size, on, height / 2)
             val bg by animateColorAsState(
                 if (on) cs.secondaryContainer else cs.surfaceContainerHigh, label = "segbg",
             )
             Box(
-                Modifier.weight(1f).fillMaxHeight().clip(shape).background(bg)
-                    .clickable(enabled = ok && !on, role = Role.RadioButton) {
+                Modifier.weight(1f).fillMaxHeight()
+                    .pressScale(0.96f, src, enabled = ok && !on)
+                    .clip(shape).background(bg)
+                    .clickable(src, indication, enabled = ok && !on, role = Role.RadioButton) {
                         haptics.play(HapticToken.ChipSelect)
                         onSelect(value)
                     },
@@ -328,7 +427,7 @@ fun <T> Segmented(
             ) {
                 Text(
                     text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = label(11.5.sp, if (on) 650 else 500),
+                    style = if (on) SegSelectedStyle else SegUnselectedStyle,
                     color = when {
                         !ok -> cs.onSurface.copy(alpha = 0.38f)
                         on -> cs.onSecondaryContainer
@@ -346,19 +445,25 @@ fun <T> Segmented(
 fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
-    val x by animateDpAsState(if (checked) 18.dp else 4.dp, Kit.fast(), label = "tx")
+    val src = remember { MutableInteractionSource() }
+    val xState = animateDpAsState(if (checked) 18.dp else 4.dp, Kit.fast(), label = "tx")
     val d by animateDpAsState(if (checked) 16.dp else 12.dp, Kit.fast(), label = "td")
     val track by animateColorAsState(if (checked) cs.primary else cs.surfaceContainerHighest, label = "tt")
     Box(
-        Modifier.size(40.dp, 24.dp).clip(CircleShape).background(track)
-            .clickable(enabled = enabled, role = Role.Switch) {
+        Modifier.size(40.dp, 24.dp).pressScale(0.95f, src, enabled = enabled).clip(CircleShape).background(track)
+            .clickable(src, null, enabled = enabled, role = Role.Switch) {
                 val next = !checked
                 haptics.play(if (next) HapticToken.SwitchOn else HapticToken.SwitchOff)
                 onChange(next)
             },
     ) {
         Box(
-            Modifier.offset(x = x, y = (24.dp - d) / 2).size(d).clip(CircleShape)
+            Modifier
+                .graphicsLayer {
+                    translationX = xState.value.toPx()
+                    translationY = ((24.dp - d) / 2).toPx()
+                }
+                .size(d).clip(CircleShape)
                 .background(if (checked) cs.onPrimary else cs.outline)
         )
     }
@@ -369,6 +474,7 @@ fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = tru
 fun HelpButton(active: Boolean, onClick: () -> Unit, desc: String = "Preview") {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
+    val src = remember { MutableInteractionSource() }
     val bg by animateColorAsState(if (active) cs.primary else Color.Transparent, label = "hbg")
     val fg by animateColorAsState(
         if (active) cs.onPrimary else cs.onSurfaceVariant.copy(alpha = 0.62f),
@@ -381,17 +487,18 @@ fun HelpButton(active: Boolean, onClick: () -> Unit, desc: String = "Preview") {
     Box(
         Modifier
             .size(19.dp)
+            .pressScale(0.92f, src)
             .clip(CircleShape)
             .background(bg)
             .border(1.dp, stroke, CircleShape)
-            .clickable(role = Role.Button) {
+            .clickable(src, null, role = Role.Button) {
                 haptics.play(if (!active) HapticToken.DrawerExpand else HapticToken.PanelDismiss)
                 onClick()
             }
             .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center,
     ) {
-        Text("?", style = num(10.5.sp, if (active) 700 else 600), color = fg)
+        Text("?", style = if (active) HelpActiveStyle else HelpIdleStyle, color = fg)
     }
 }
 
@@ -410,13 +517,13 @@ fun SettingRow(
     Row(
         modifier.fillMaxWidth().height(32.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = GapArrangement,
     ) {
-        Text(text, style = label(12.5.sp), color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = RowLabelStyle, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         tag?.invoke()
         onHelp?.let { HelpButton(helpActive, it, "$text preview") }
         Spacer(Modifier.weight(1f))
-        value?.let { Text(it, style = num(12.sp, 500), color = cs.onSurfaceVariant) }
+        value?.let { Text(it, style = RowValueStyle, color = cs.onSurfaceVariant) }
         trailing()
     }
 }
@@ -529,9 +636,11 @@ fun Slider(
         val track = height * 2 / 3
         val handleX = (w - 3.dp) * f
         val r = track / 2
+        val leftTrackShape = remember(r) { RoundedCornerShape(r, 3.dp, 3.dp, r) }
+        val rightTrackShape = remember(r) { RoundedCornerShape(3.dp, r, r, 3.dp) }
         Box(
             Modifier.offset(y = (height - track) / 2).width((handleX - 4.dp).coerceAtLeast(0.dp)).height(track)
-                .clip(RoundedCornerShape(r, 3.dp, 3.dp, r)).background(cs.primary),
+                .clip(leftTrackShape).background(cs.primary),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (icon != 0 && handleX > 30.dp) {
@@ -542,7 +651,7 @@ fun Slider(
         Box(
             Modifier.offset(x = handleX + 7.dp, y = (height - track) / 2)
                 .width((w - handleX - 7.dp).coerceAtLeast(0.dp)).height(track)
-                .clip(RoundedCornerShape(3.dp, r, r, 3.dp)).background(cs.surfaceContainerHighest),
+                .clip(rightTrackShape).background(cs.surfaceContainerHighest),
         )
         marker?.let { m ->
             val mf = ((m - range.start) / span).coerceIn(0f, 1f)
@@ -644,24 +753,27 @@ fun RangeSlider(
         val w = maxWidth - 3.dp
         val track = height * 2 / 3
         val r = track / 2
+        val leftTrackShape = remember(r) { RoundedCornerShape(r, 3.dp, 3.dp, r) }
+        val rightTrackShape = remember(r) { RoundedCornerShape(3.dp, r, r, 3.dp) }
+        val midTrackShape = remember { RoundedCornerShape(3.dp) }
         val x0 = w * (low.toFloat() / last)
         val x1 = w * (high.toFloat() / last)
         val y = (height - track) / 2
         if (x0 > 7.dp) Box(
             Modifier.offset(y = y).width(x0 - 4.dp).height(track)
-                .clip(RoundedCornerShape(r, 3.dp, 3.dp, r)).background(cs.surfaceContainerHighest),
+                .clip(leftTrackShape).background(cs.surfaceContainerHighest),
         )
         val start = if (x0 > 7.dp) x0 + 7.dp else 0.dp
         Box(
             Modifier.offset(x = start, y = y).width((x1 - 4.dp - start).coerceAtLeast(0.dp)).height(track)
-                .clip(RoundedCornerShape(if (x0 > 7.dp) 3.dp else r, 3.dp, 3.dp, if (x0 > 7.dp) 3.dp else r))
+                .clip(if (x0 > 7.dp) midTrackShape else leftTrackShape)
                 .background(cs.primary),
         )
         Box(Modifier.offset(x = x0).size(3.dp, height).clip(CircleShape).background(cs.primary))
         Box(Modifier.offset(x = x1).size(3.dp, height).clip(CircleShape).background(cs.primary))
         Box(
             Modifier.offset(x = x1 + 7.dp, y = y).width((w - x1 - 4.dp).coerceAtLeast(0.dp)).height(track)
-                .clip(RoundedCornerShape(3.dp, r, r, 3.dp)).background(cs.surfaceContainerHighest),
+                .clip(rightTrackShape).background(cs.surfaceContainerHighest),
         )
         marker?.let { m ->
             Box(
@@ -683,10 +795,10 @@ fun PageHeader(
     Row(
         Modifier.fillMaxWidth().height(32.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = HeaderArrangement,
     ) {
         RoundButton(back, "Back", onBack)
-        Text(title, style = label(15.sp, 600), color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+        Text(title, style = PageTitleStyle, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
         Spacer(Modifier.weight(1f))
         trailing()
     }
@@ -706,32 +818,38 @@ fun ListItem(
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalPentasHaptics.current
-    Row(
-        modifier.fillMaxWidth().clip(shape)
+    val interactionModifier = if (onClick != null) {
+        val src = remember { MutableInteractionSource() }
+        val indication = LocalIndication.current
+        Modifier
+            .pressScale(0.985f, src)
+            .clip(shape)
             .background(if (selected) cs.secondaryContainer else cs.surfaceContainer)
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable {
-                        haptics.play(HapticToken.TapLight)
-                        onClick()
-                    }
-                } else {
-                    Modifier
-                }
-            )
+            .clickable(src, indication) {
+                haptics.play(HapticToken.TapLight)
+                onClick()
+            }
+    } else {
+        Modifier
+            .clip(shape)
+            .background(if (selected) cs.secondaryContainer else cs.surfaceContainer)
+    }
+    Row(
+        modifier.fillMaxWidth()
+            .then(interactionModifier)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = ItemArrangement,
     ) {
         leading?.invoke()
         Column(Modifier.weight(1f)) {
             Text(
-                title, style = label(13.sp, if (selected) 600 else 550), maxLines = 1,
+                title, style = if (selected) ListItemTitleSelectedStyle else ListItemTitleStyle, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = if (selected) cs.onSecondaryContainer else cs.onSurface,
             )
             subtitle?.let {
-                Text(it, style = label(11.sp), color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, style = ListItemSubtitleStyle, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         trailing?.invoke()

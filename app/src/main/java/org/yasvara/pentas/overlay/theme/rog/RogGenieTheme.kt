@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -89,6 +90,7 @@ import org.yasvara.pentas.overlay.theme.ThemeQuickSwitcherOverlay
 import org.yasvara.pentas.overlay.theme.ThemeTileIcon
 import org.yasvara.pentas.overlay.theme.applyRogThermal
 import org.yasvara.pentas.overlay.theme.currentRogMode
+import org.yasvara.pentas.overlay.theme.formatWatts
 import org.yasvara.pentas.overlay.theme.openGameSettings
 import org.yasvara.pentas.overlay.theme.rememberBypassCharging
 import org.yasvara.pentas.overlay.theme.rememberMediaVolume
@@ -133,6 +135,20 @@ private data class RogWingEntry(
     val icon: @Composable (Color) -> Unit,
 )
 
+private data class RogNeonStrokes(
+    val outer: Stroke,
+    val mid: Stroke,
+    val inner: Stroke,
+    val core: Stroke,
+) {
+    constructor(coreWidth: Float, haloWidth: Float) : this(
+        outer = Stroke(haloWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        mid = Stroke(haloWidth * 0.52f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        inner = Stroke(coreWidth * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        core = Stroke(coreWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
+}
+
 /**
  * Exact OEM vector paths parsed directly from `com.asus.gamewidget` v9.9.0.64 resources
  * (`main_panel_bg.xml`, `main_panel_side_line.xml`, `main_panel_sidebar_bg.xml`,
@@ -140,6 +156,47 @@ private data class RogWingEntry(
  */
 private object RogPaths {
     private fun parse(d: String): Path = PathParser().parsePathString(d).toPath()
+
+    // Pre-allocated Stroke instances to avoid per-frame allocations inside Canvas draw passes
+    val stroke1_8 = Stroke(1.8f)
+    val stroke2_0 = Stroke(2f)
+    val stroke2_2 = Stroke(2.2f)
+    val stroke2_4Round = Stroke(2.4f, cap = StrokeCap.Round)
+    val stroke6_0 = Stroke(6f)
+    val neonRim = RogNeonStrokes(coreWidth = 1.8f, haloWidth = 10f)
+    val neonSideLand = RogNeonStrokes(coreWidth = 2.4f, haloWidth = 18f)
+    val neonSidePort = RogNeonStrokes(coreWidth = 2.4f, haloWidth = 16f)
+
+    // Precomputed Dot-Matrix Radial Glow Orb coordinates & alpha in native `612 x 272` console space
+    val orbDots: List<Triple<Float, Float, Float>> by lazy {
+        buildList {
+            val cx = 306f
+            val cy = 148f
+            val maxR = 148f
+            val step = 14f
+            val half = 3.1f
+            var gy = cy - maxR
+            while (gy <= cy + maxR) {
+                var gx = cx - maxR
+                while (gx <= cx + maxR) {
+                    val d = hypot(gx - cx, gy - cy)
+                    if (d <= maxR) {
+                        val a = (1f - d / maxR).coerceIn(0f, 1f) * 0.85f
+                        add(Triple(gx - half, gy - half, a))
+                    }
+                    gx += step
+                }
+                gy += step
+            }
+        }
+    }
+
+    val orbCornerTicks: List<Pair<Offset, Offset>> = listOf(
+        Offset(306f - 105f, 148f - 105f) to Offset(306f - 88f, 148f - 88f),
+        Offset(306f + 105f, 148f - 105f) to Offset(306f + 88f, 148f - 88f),
+        Offset(306f - 105f, 148f + 105f) to Offset(306f - 88f, 148f + 88f),
+        Offset(306f + 105f, 148f + 105f) to Offset(306f + 88f, 148f + 88f),
+    )
 
     // `drawable-land/main_panel_bg.xml` (viewport 2211 x 386)
     val mainHull: Path by lazy {
@@ -151,28 +208,28 @@ private object RogPaths {
     val centerDomeArc: Path by lazy {
         parse("M1395.1,26.4c-85.9,-11.9 -184.6,-18.7 -289.6,-18.7s-203.7,6.7 -289.6,18.7")
     }
-    val wingContoursLeft: List<Pair<Path, Float>> by lazy {
+    val wingContoursLeft: List<Pair<Path, Stroke>> by lazy {
         listOf(
-            parse("M154.4,385.7l-57.9,-58.1c-9.8,-8.2 -11.1,-22.8 -2.9,-32.6c0.1,-0.1 0.1,-0.2 0.2,-0.2L341.5,20.3") to 1.5f,
-            parse("M178.7,385.7l-58.1,-58.5c-9.8,-8.3 -11.1,-23 -2.8,-32.8c0,0 0.1,-0.1 0.1,-0.1L338.9,48.9c1.2,-1.5 27.8,-29.9 29.7,-30") to 1.3f,
-            parse("M203,385.7l-58.3,-59c-9.8,-8.4 -11,-23.2 -2.7,-33L364.5,46.1c2.5,-3 27.3,-28.3 31,-28.5") to 1.1f,
-            parse("M227.3,385.7l-58.4,-59.4c-9.9,-8.4 -11.1,-23.3 -2.7,-33.2l224,-250c3.7,-4.4 26.7,-26.8 32.4,-27") to 0.9f,
-            parse("M251.6,385.7L193,325.9c-9.9,-8.5 -11.1,-23.3 -2.7,-33.3L415.8,40.4c4.9,-5.9 26.2,-25.2 33.8,-25.6") to 0.72f,
-            parse("M275.9,385.7l-58.8,-60.3c-9.9,-8.5 -11.1,-23.4 -2.7,-33.4l227,-254.5c6.2,-7.4 25.7,-23.6 35.1,-24.1") to 0.54f,
-            parse("M300.2,385.7l-59,-60.7c-9.9,-8.6 -11.1,-23.5 -2.7,-33.5L467.1,34.7c7.4,-8.9 25.1,-22.1 36.5,-22.7") to 0.36f,
-            parse("M324.5,385.7l-59.2,-61.1c-9.9,-8.6 -11.1,-23.6 -2.7,-33.7L492.7,31.9c8.6,-10.4 24.6,-20.5 37.8,-21.2") to 0.2f,
+            parse("M154.4,385.7l-57.9,-58.1c-9.8,-8.2 -11.1,-22.8 -2.9,-32.6c0.1,-0.1 0.1,-0.2 0.2,-0.2L341.5,20.3") to Stroke(1.5f),
+            parse("M178.7,385.7l-58.1,-58.5c-9.8,-8.3 -11.1,-23 -2.8,-32.8c0,0 0.1,-0.1 0.1,-0.1L338.9,48.9c1.2,-1.5 27.8,-29.9 29.7,-30") to Stroke(1.3f),
+            parse("M203,385.7l-58.3,-59c-9.8,-8.4 -11,-23.2 -2.7,-33L364.5,46.1c2.5,-3 27.3,-28.3 31,-28.5") to Stroke(1.1f),
+            parse("M227.3,385.7l-58.4,-59.4c-9.9,-8.4 -11.1,-23.3 -2.7,-33.2l224,-250c3.7,-4.4 26.7,-26.8 32.4,-27") to Stroke(0.9f),
+            parse("M251.6,385.7L193,325.9c-9.9,-8.5 -11.1,-23.3 -2.7,-33.3L415.8,40.4c4.9,-5.9 26.2,-25.2 33.8,-25.6") to Stroke(0.72f),
+            parse("M275.9,385.7l-58.8,-60.3c-9.9,-8.5 -11.1,-23.4 -2.7,-33.4l227,-254.5c6.2,-7.4 25.7,-23.6 35.1,-24.1") to Stroke(0.54f),
+            parse("M300.2,385.7l-59,-60.7c-9.9,-8.6 -11.1,-23.5 -2.7,-33.5L467.1,34.7c7.4,-8.9 25.1,-22.1 36.5,-22.7") to Stroke(0.36f),
+            parse("M324.5,385.7l-59.2,-61.1c-9.9,-8.6 -11.1,-23.6 -2.7,-33.7L492.7,31.9c8.6,-10.4 24.6,-20.5 37.8,-21.2") to Stroke(0.2f),
         )
     }
-    val wingContoursRight: List<Pair<Path, Float>> by lazy {
+    val wingContoursRight: List<Pair<Path, Stroke>> by lazy {
         listOf(
-            parse("M2059,385.7l57.9,-58.1c9.8,-8.2 11.1,-22.8 2.9,-32.6c-0.1,-0.1 -0.1,-0.2 -0.2,-0.2L1871.9,20.3") to 1.5f,
-            parse("M2034.7,385.7l58.1,-58.5c9.8,-8.3 11.1,-23 2.8,-32.8c0,0 -0.1,-0.1 -0.1,-0.1L1874.6,48.9c-1.2,-1.5 -27.8,-29.9 -29.7,-30") to 1.3f,
-            parse("M2010.4,385.7l58.3,-59c9.9,-8.4 11.1,-23.1 2.7,-33L1849,46.1c-2.5,-3 -27.3,-28.3 -31,-28.5") to 1.1f,
-            parse("M1986.1,385.7l58.4,-59.4c9.9,-8.4 11.1,-23.3 2.7,-33.2l-224,-250c-3.7,-4.4 -26.7,-26.8 -32.4,-27") to 0.9f,
-            parse("M1961.8,385.7l58.6,-59.8c9.9,-8.5 11.1,-23.3 2.7,-33.3L1797.7,40.4c-4.9,-5.9 -26.2,-25.2 -33.8,-25.6") to 0.72f,
-            parse("M1937.6,385.7l58.8,-60.3c9.9,-8.5 11.1,-23.4 2.7,-33.4L1772,37.5c-6.2,-7.4 -25.7,-23.6 -35.1,-24.1") to 0.54f,
-            parse("M1913.3,385.7l59,-60.7c9.9,-8.6 11.1,-23.5 2.7,-33.5L1746.4,34.7c-7.4,-8.9 -25.1,-22.1 -36.5,-22.7") to 0.36f,
-            parse("M1889,385.7l59.2,-61.1c9.9,-8.6 11.1,-23.6 2.7,-33.7L1720.7,31.9c-8.7,-10.4 -24.6,-20.5 -37.8,-21.2") to 0.2f,
+            parse("M2059,385.7l57.9,-58.1c9.8,-8.2 11.1,-22.8 2.9,-32.6c-0.1,-0.1 -0.1,-0.2 -0.2,-0.2L1871.9,20.3") to Stroke(1.5f),
+            parse("M2034.7,385.7l58.1,-58.5c9.8,-8.3 11.1,-23 2.8,-32.8c0,0 -0.1,-0.1 -0.1,-0.1L1874.6,48.9c-1.2,-1.5 -27.8,-29.9 -29.7,-30") to Stroke(1.3f),
+            parse("M2010.4,385.7l58.3,-59c9.9,-8.4 11.1,-23.1 2.7,-33L1849,46.1c-2.5,-3 -27.3,-28.3 -31,-28.5") to Stroke(1.1f),
+            parse("M1986.1,385.7l58.4,-59.4c9.9,-8.4 11.1,-23.3 2.7,-33.2l-224,-250c-3.7,-4.4 -26.7,-26.8 -32.4,-27") to Stroke(0.9f),
+            parse("M1961.8,385.7l58.6,-59.8c9.9,-8.5 11.1,-23.3 2.7,-33.3L1797.7,40.4c-4.9,-5.9 -26.2,-25.2 -33.8,-25.6") to Stroke(0.72f),
+            parse("M1937.6,385.7l58.8,-60.3c9.9,-8.5 11.1,-23.4 2.7,-33.4L1772,37.5c-6.2,-7.4 -25.7,-23.6 -35.1,-24.1") to Stroke(0.54f),
+            parse("M1913.3,385.7l59,-60.7c9.9,-8.6 11.1,-23.5 2.7,-33.5L1746.4,34.7c-7.4,-8.9 -25.1,-22.1 -36.5,-22.7") to Stroke(0.36f),
+            parse("M1889,385.7l59.2,-61.1c9.9,-8.6 11.1,-23.6 2.7,-33.7L1720.7,31.9c-8.7,-10.4 -24.6,-20.5 -37.8,-21.2") to Stroke(0.2f),
         )
     }
 
@@ -247,9 +304,6 @@ class RogGenieTheme @Inject constructor() : GamebarTheme {
         val haptic = LocalHapticFeedback.current
         val cfg = LocalConfiguration.current
         val isLand = cfg.screenWidthDp > cfg.screenHeightDp
-        val snap by o.bus.snapshot.collectAsState()
-        val fpsHistory by o.fps.realFpsHistory.collectAsState()
-        val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
         val pickerOpen by o.state.themePickerOpen
         val alpha = themePanelAlpha()
 
@@ -336,8 +390,6 @@ class RogGenieTheme @Inject constructor() : GamebarTheme {
                 subExpanded = subExpanded,
                 subTabInfo = subTabInfo,
                 pickerOpen = pickerOpen,
-                liveFps = liveFps,
-                snap = snap,
                 brightness = brightness,
                 volume = volume,
                 leftWing = leftWing,
@@ -374,8 +426,6 @@ class RogGenieTheme @Inject constructor() : GamebarTheme {
                 subExpanded = subExpanded,
                 subTabInfo = subTabInfo,
                 pickerOpen = pickerOpen,
-                liveFps = liveFps,
-                snap = snap,
                 brightness = brightness,
                 volume = volume,
                 leftWing = leftWing,
@@ -417,8 +467,6 @@ private fun RogLandscapeCockpit(
     subExpanded: Boolean,
     subTabInfo: Boolean,
     pickerOpen: Boolean,
-    liveFps: Int,
-    snap: TelemetrySnapshot,
     brightness: Float,
     volume: Float,
     leftWing: List<RogWingEntry>,
@@ -448,132 +496,124 @@ private fun RogLandscapeCockpit(
         val hullTopDp = totalHDp - hullHDp // = (205 - topCrop) * u
 
         Box(Modifier.size(canvasWDp, totalHDp)) {
-            // ── Layer 1: Exact Vector Artwork (Sub-Panel Arch + Main Hull + 6-Seg CPU/GPU Bars + White-Core Neon SideLines) ──
-            Canvas(Modifier.fillMaxSize()) {
-                val u = size.width / 2211f
-                val yOff = -topCrop * u
-                val hullTop = 205f * u + yOff
-
-                // 1A. Sub-Panel background arch (when expanded) OR collapsed dome tab
-                if (subExpanded) {
-                    withTransform({
-                        translate(left = 459.35f * u, top = 22f * u + yOff)
-                        scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
-                    }) {
-                        drawPath(RogPaths.subPanelArch, Color.Black.copy(alpha = 0.52f * alpha))
-                        drawNeonLine(RogPaths.subPanelRimTop, pal.modeColor, coreWidth = 1.8f, haloWidth = 10f)
-                    }
-                    // Top collapse trapezoid button (flipped vertically at y=0..42)
-                    withTransform({
-                        translate(left = (2211f - 276.5f) / 2f * u, top = 22f * u + yOff)
-                        scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
-                    }) {
-                        drawPath(RogPaths.subExpandTab, pal.modeColor.copy(alpha = 0.50f))
-                        drawPath(RogPaths.subExpandTab, pal.modeColor, style = Stroke(1.8f))
-                        // Downward chevron
-                        withTransform({
-                            translate(left = 138.25f, top = 23.5f)
-                            scale(scaleX = 1f, scaleY = -1f, pivot = Offset.Zero)
-                            translate(left = -138.25f, top = -23.5f)
-                        }) {
-                            drawPath(RogPaths.subExpandChevron, Color.White, style = Stroke(2.4f, cap = StrokeCap.Round))
-                        }
-                    }
-                } else {
-                    // Collapsed expand tab sitting FLUSH right on top of the center dome cradle (`y=167..212`)
-                    withTransform({
-                        translate(left = (2211f - 276.5f) / 2f * u, top = 167f * u + yOff)
-                        scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
-                    }) {
-                        drawPath(RogPaths.subExpandTab, pal.modeColor.copy(alpha = 0.50f))
-                        drawPath(RogPaths.subExpandTab, pal.modeColor, style = Stroke(1.8f))
-                        drawPath(RogPaths.subExpandChevron, Color.White, style = Stroke(2.4f, cap = StrokeCap.Round))
-                    }
-                    withTransform({
-                        translate(left = (2211f - 364.18f) / 2f * u, top = 207f * u + yOff)
-                        scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
-                    }) {
-                        drawPath(RogPaths.subExpandUnderline, pal.modeColor, style = Stroke(2f))
-                    }
-                }
-
-                // 1B. Main Fighter-Cockpit Hull (`2211 x 386` at `y = 205u..591u`)
-                withTransform({
-                    translate(left = 0f, top = hullTop)
-                    scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
-                }) {
-                    drawPath(RogPaths.mainHull, Color.Black.copy(alpha = (0.68f * alpha).coerceIn(0.55f, 0.90f)))
-                    drawPath(RogPaths.centerDomeFill, pal.modeColor.copy(alpha = 0.40f))
-                    drawPath(RogPaths.centerDomeArc, pal.modeColor, style = Stroke(2.2f))
-                    RogPaths.wingContoursLeft.forEach { (p, sw) ->
-                        drawPath(p, Color(0xFF4D4D4D).copy(alpha = 0.65f), style = Stroke(sw))
-                    }
-                    RogPaths.wingContoursRight.forEach { (p, sw) ->
-                        drawPath(p, Color(0xFF4D4D4D).copy(alpha = 0.65f), style = Stroke(sw))
-                    }
-                }
-
-                // 1C. Left CPU & Right GPU 6-Segment Diagonal Chevron Bars (`393 x 401`, exact OEM paths!)
-                val cpuSegs = ((snap.cpuUsageTotal.coerceIn(0, 100) / 100f) * 6f).roundToInt().coerceIn(0, 6)
-                val gpuSegs = ((snap.gpuUsage.coerceIn(0, 100) / 100f) * 6f).roundToInt().coerceIn(0, 6)
-                drawRogSideBarChevrons(u = u, yOff = yOff, leftSide = true, litSegs = cpuSegs, pal = pal)
-                drawRogSideBarChevrons(u = u, yOff = yOff, leftSide = false, litSegs = gpuSegs, pal = pal)
-
-                // 1D. Glowing White-Core Neon Outer Wing Perimeter Lines (`main_panel_side_line.xml` + `halo_xmode.png`)
-                withTransform({
-                    translate(left = -74f * u, top = 78f * u + yOff)
-                    scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
-                }) {
-                    drawNeonLine(RogPaths.sideLine, pal.sideLine, coreWidth = 2.4f, haloWidth = 18f)
-                }
-                withTransform({
-                    translate(left = (2211f + 74f) * u, top = 78f * u + yOff)
-                    scale(scaleX = -u, scaleY = u, pivot = Offset.Zero)
-                }) {
-                    drawNeonLine(RogPaths.sideLine, pal.sideLine, coreWidth = 2.4f, haloWidth = 18f)
-                }
-
-                // 1E. Center Console Trapezoid Frame (`612 x 272` at `x=799.5u, y=319u`) + Dot-Matrix Orb
-                withTransform({
-                    translate(left = 799.5f * u, top = 319f * u + yOff)
-                    scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
-                }) {
-                    clipRect(0f, 0f, 612f, 272f) {
-                        drawPath(RogPaths.centerFrame, pal.modeColor, style = Stroke(2.2f))
-                        // Twin top accent tabs (`118,0` and `460.9,0`, `33.3 x 5.5`)
-                        drawRect(pal.modeColor, Offset(118f, 0f), Size(33.3f, 6.5f))
-                        drawRect(pal.modeColor, Offset(460.9f, 0f), Size(33.3f, 6.5f))
-
-                        // Dot-Matrix Radial Glow Orb (`300 x 300`, centered `cx=306, cy=145`)
-                        val cx = 306f
-                        val cy = 148f
-                        val maxR = 148f
-                        val step = 14f
-                        val dotSz = 6.2f
-                        var gy = cy - maxR
-                        while (gy <= cy + maxR) {
-                            var gx = cx - maxR
-                            while (gx <= cx + maxR) {
-                                val d = hypot(gx - cx, gy - cy)
-                                if (d <= maxR) {
-                                    val a = (1f - d / maxR).coerceIn(0f, 1f) * 0.85f
-                                    drawRect(pal.dotGlow.copy(alpha = a), Offset(gx - dotSz / 2f, gy - dotSz / 2f), Size(dotSz, dotSz))
-                                }
-                                gx += step
-                            }
-                            gy += step
-                        }
-                        // 4 subtle corner L-diagonal HUD ticks framing the orb
+            // ── Layer 1: Static Vector Artwork (Sub-Panel Arch + Main Hull + White-Core Neon SideLines + Dot-Matrix Orb) ──
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val u = size.width / 2211f
+                        val yOff = -topCrop * u
+                        val hullTop = 205f * u + yOff
+                        val hullColor = Color.Black.copy(alpha = (0.68f * alpha).coerceIn(0.55f, 0.90f))
+                        val contourColor = Color(0xFF4D4D4D).copy(alpha = 0.65f)
+                        val dotSize = Size(6.2f, 6.2f)
                         val tickCol = pal.modeColor.copy(alpha = 0.55f)
-                        listOf(
-                            Offset(cx - 105f, cy - 105f) to Offset(cx - 88f, cy - 88f),
-                            Offset(cx + 105f, cy - 105f) to Offset(cx + 88f, cy - 88f),
-                            Offset(cx - 105f, cy + 105f) to Offset(cx - 88f, cy + 88f),
-                            Offset(cx + 105f, cy + 105f) to Offset(cx + 88f, cy + 88f),
-                        ).forEach { (p0, p1) -> drawLine(tickCol, p0, p1, strokeWidth = 2.5f) }
-                    }
-                }
-            }
+
+                        onDrawBehind {
+                            // 1A. Sub-Panel background arch (when expanded) OR collapsed dome tab
+                            if (subExpanded) {
+                                withTransform({
+                                    translate(left = 459.35f * u, top = 22f * u + yOff)
+                                    scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
+                                }) {
+                                    drawPath(RogPaths.subPanelArch, Color.Black.copy(alpha = 0.52f * alpha))
+                                    drawNeonLine(RogPaths.subPanelRimTop, pal.modeColor, RogPaths.neonRim)
+                                }
+                                // Top collapse trapezoid button (flipped vertically at y=0..42)
+                                withTransform({
+                                    translate(left = (2211f - 276.5f) / 2f * u, top = 22f * u + yOff)
+                                    scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
+                                }) {
+                                    drawPath(RogPaths.subExpandTab, pal.modeColor.copy(alpha = 0.50f))
+                                    drawPath(RogPaths.subExpandTab, pal.modeColor, style = RogPaths.stroke1_8)
+                                    // Downward chevron
+                                    withTransform({
+                                        translate(left = 138.25f, top = 23.5f)
+                                        scale(scaleX = 1f, scaleY = -1f, pivot = Offset.Zero)
+                                        translate(left = -138.25f, top = -23.5f)
+                                    }) {
+                                        drawPath(RogPaths.subExpandChevron, Color.White, style = RogPaths.stroke2_4Round)
+                                    }
+                                }
+                            } else {
+                                // Collapsed expand tab sitting FLUSH right on top of the center dome cradle (`y=167..212`)
+                                withTransform({
+                                    translate(left = (2211f - 276.5f) / 2f * u, top = 167f * u + yOff)
+                                    scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
+                                }) {
+                                    drawPath(RogPaths.subExpandTab, pal.modeColor.copy(alpha = 0.50f))
+                                    drawPath(RogPaths.subExpandTab, pal.modeColor, style = RogPaths.stroke1_8)
+                                    drawPath(RogPaths.subExpandChevron, Color.White, style = RogPaths.stroke2_4Round)
+                                }
+                                withTransform({
+                                    translate(left = (2211f - 364.18f) / 2f * u, top = 207f * u + yOff)
+                                    scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
+                                }) {
+                                    drawPath(RogPaths.subExpandUnderline, pal.modeColor, style = RogPaths.stroke2_0)
+                                }
+                            }
+
+                            // 1B. Main Fighter-Cockpit Hull (`2211 x 386` at `y = 205u..591u`)
+                            withTransform({
+                                translate(left = 0f, top = hullTop)
+                                scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
+                            }) {
+                                drawPath(RogPaths.mainHull, hullColor)
+                                drawPath(RogPaths.centerDomeFill, pal.modeColor.copy(alpha = 0.40f))
+                                drawPath(RogPaths.centerDomeArc, pal.modeColor, style = RogPaths.stroke2_2)
+                                RogPaths.wingContoursLeft.forEach { (p, st) ->
+                                    drawPath(p, contourColor, style = st)
+                                }
+                                RogPaths.wingContoursRight.forEach { (p, st) ->
+                                    drawPath(p, contourColor, style = st)
+                                }
+                            }
+
+                            // 1D. Glowing White-Core Neon Outer Wing Perimeter Lines (`main_panel_side_line.xml` + `halo_xmode.png`)
+                            withTransform({
+                                translate(left = -74f * u, top = 78f * u + yOff)
+                                scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
+                            }) {
+                                drawNeonLine(RogPaths.sideLine, pal.sideLine, RogPaths.neonSideLand)
+                            }
+                            withTransform({
+                                translate(left = (2211f + 74f) * u, top = 78f * u + yOff)
+                                scale(scaleX = -u, scaleY = u, pivot = Offset.Zero)
+                            }) {
+                                drawNeonLine(RogPaths.sideLine, pal.sideLine, RogPaths.neonSideLand)
+                            }
+
+                            // 1E. Center Console Trapezoid Frame (`612 x 272` at `x=799.5u, y=319u`) + Dot-Matrix Orb
+                            withTransform({
+                                translate(left = 799.5f * u, top = 319f * u + yOff)
+                                scale(scaleX = u, scaleY = u, pivot = Offset.Zero)
+                            }) {
+                                clipRect(0f, 0f, 612f, 272f) {
+                                    drawPath(RogPaths.centerFrame, pal.modeColor, style = RogPaths.stroke2_2)
+                                    // Twin top accent tabs (`118,0` and `460.9,0`, `33.3 x 5.5`)
+                                    drawRect(pal.modeColor, Offset(118f, 0f), Size(33.3f, 6.5f))
+                                    drawRect(pal.modeColor, Offset(460.9f, 0f), Size(33.3f, 6.5f))
+
+                                    // Precomputed Dot-Matrix Radial Glow Orb (`300 x 300`, centered `cx=306, cy=148`)
+                                    RogPaths.orbDots.forEach { (x, y, a) ->
+                                        drawRect(pal.dotGlow.copy(alpha = a), Offset(x, y), dotSize)
+                                    }
+                                    // 4 subtle corner L-diagonal HUD ticks framing the orb
+                                    RogPaths.orbCornerTicks.forEach { (p0, p1) ->
+                                        drawLine(tickCol, p0, p1, strokeWidth = 2.5f)
+                                    }
+                                }
+                            }
+                        }
+                    },
+            )
+
+            // ── Layer 1C: Isolated Live CPU & GPU 6-Segment Diagonal Chevron Bars ──
+            RogSideBarChevronsLayer(
+                topCrop = topCrop,
+                pal = pal,
+                modifier = Modifier.fillMaxSize(),
+            )
 
             // ── Layer 2: CPU & GPU Angular Corner Labels (`main_panel_cpu_hint` / `gpu_hint`) ──
             Text(
@@ -688,25 +728,10 @@ private fun RogLandscapeCockpit(
                         }
                     } else {
                         // 5-Metric Live Telemetry Info Row (`sub_panel_content_info.xml`)
-                        val rtt = snap.net.rttMs
-                        val cpuGhz = if (snap.cpuFreqMaxKhz > 0L) String.format("%.1f", snap.cpuFreqMaxKhz / 1_000_000f) else "--"
-                        Row(
-                            Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RogInfoMetric(R.drawable.sym_speed, "$liveFps", "FPS", pal.modeColor, Color.White)
-                            RogInfoMetric(R.drawable.sym_thermostat, "%.0f°".format(snap.cpuTempC), "C", pal.modeColor, Color.White)
-                            RogInfoMetric(
-                                R.drawable.sym_wifi,
-                                if (rtt > 0) "$rtt" else "--",
-                                "MS",
-                                pal.modeColor,
-                                rttColor(rtt, good = Color(0xFF00FF35), mid = Color(0xFFFFFF2C), bad = Color(0xFFFF0029)),
-                            )
-                            RogInfoMetric(R.drawable.sym_bolt, "%.1f".format(snap.batteryPowerW), "W", pal.modeColor, Color.White)
-                            RogInfoMetric(R.drawable.sym_developer_board, cpuGhz, "GHz", pal.modeColor, Color.White)
-                        }
+                        RogLiveTelemetryRow(
+                            modeColor = pal.modeColor,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             } else {
@@ -772,14 +797,7 @@ private fun RogLandscapeCockpit(
                         style = num((27f * uDp.value).coerceIn(8.5f, 11f).sp, 600),
                         color = Color(0xFF939393),
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        RogBatteryGlyph(snap.batteryCapacity)
-                        Text(
-                            "${snap.batteryCapacity}%",
-                            style = num((27f * uDp.value).coerceIn(8.5f, 11f).sp, 600),
-                            color = Color(0xFF939393),
-                        )
-                    }
+                    RogBatteryReadout(fontSizeSp = (27f * uDp.value).coerceIn(8.5f, 11f))
                 }
 
                 // Glowing PURE WHITE + mode-color neon halo Mode Title + GAME GENIE (matches real PNGs!)
@@ -877,8 +895,6 @@ private fun RogPortraitEdgeCockpit(
     subExpanded: Boolean,
     subTabInfo: Boolean,
     pickerOpen: Boolean,
-    liveFps: Int,
-    snap: TelemetrySnapshot,
     brightness: Float,
     volume: Float,
     leftWing: List<RogWingEntry>,
@@ -896,62 +912,74 @@ private fun RogPortraitEdgeCockpit(
     val cfg = LocalConfiguration.current
     val spineH = (cfg.screenHeightDp - 48).coerceIn(480, 680).dp
     val spineW = 148.dp
+    val centerGlowBrush = remember(pal.dotGlow) {
+        Brush.radialGradient(listOf(pal.dotGlow.copy(alpha = 0.42f), Color(0x66000000)))
+    }
 
     val spineContent: @Composable () -> Unit = {
         Box(Modifier.size(spineW, spineH)) {
             // Exact OEM cockpit hull rotated 90° onto the left or right vertical edge!
-            Canvas(Modifier.fillMaxSize()) {
-                val u = size.height / 2211f
-                val wScale = size.width / 386f
-                withTransform({
-                    if (onLeft) {
-                        translate(left = size.width, top = 0f)
-                        rotate(degrees = 90f, pivot = Offset.Zero)
-                        scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
-                    } else {
-                        translate(left = 0f, top = size.height)
-                        rotate(degrees = -90f, pivot = Offset.Zero)
-                        scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
-                    }
-                }) {
-                    drawPath(RogPaths.mainHull, Color.Black.copy(alpha = (0.76f * alpha).coerceIn(0.60f, 0.92f)))
-                    drawPath(RogPaths.centerDomeFill, pal.modeColor.copy(alpha = 0.40f))
-                    drawPath(RogPaths.centerDomeArc, pal.modeColor, style = Stroke(2.2f))
-                    RogPaths.wingContoursLeft.forEach { (p, sw) ->
-                        drawPath(p, Color(0xFF4D4D4D).copy(alpha = 0.6f), style = Stroke(sw))
-                    }
-                    RogPaths.wingContoursRight.forEach { (p, sw) ->
-                        drawPath(p, Color(0xFF4D4D4D).copy(alpha = 0.6f), style = Stroke(sw))
-                    }
-                }
-                // Glowing white-core neon edge perimeter along the rotated spine
-                withTransform({
-                    if (onLeft) {
-                        translate(left = size.width + 127f * wScale, top = -74f * u)
-                        rotate(degrees = 90f, pivot = Offset.Zero)
-                        scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
-                    } else {
-                        translate(left = -127f * wScale, top = size.height + 74f * u)
-                        rotate(degrees = -90f, pivot = Offset.Zero)
-                        scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
-                    }
-                }) {
-                    drawNeonLine(RogPaths.sideLine, pal.sideLine, coreWidth = 2.4f, haloWidth = 16f)
-                }
-                withTransform({
-                    if (onLeft) {
-                        translate(left = size.width + 127f * wScale, top = size.height + 74f * u)
-                        rotate(degrees = 90f, pivot = Offset.Zero)
-                        scale(scaleX = -u, scaleY = wScale, pivot = Offset.Zero)
-                    } else {
-                        translate(left = -127f * wScale, top = -74f * u)
-                        rotate(degrees = -90f, pivot = Offset.Zero)
-                        scale(scaleX = -u, scaleY = wScale, pivot = Offset.Zero)
-                    }
-                }) {
-                    drawNeonLine(RogPaths.sideLine, pal.sideLine, coreWidth = 2.4f, haloWidth = 16f)
-                }
-            }
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val u = size.height / 2211f
+                        val wScale = size.width / 386f
+                        val hullColor = Color.Black.copy(alpha = (0.76f * alpha).coerceIn(0.60f, 0.92f))
+                        val contourColor = Color(0xFF4D4D4D).copy(alpha = 0.6f)
+
+                        onDrawBehind {
+                            withTransform({
+                                if (onLeft) {
+                                    translate(left = size.width, top = 0f)
+                                    rotate(degrees = 90f, pivot = Offset.Zero)
+                                    scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
+                                } else {
+                                    translate(left = 0f, top = size.height)
+                                    rotate(degrees = -90f, pivot = Offset.Zero)
+                                    scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
+                                }
+                            }) {
+                                drawPath(RogPaths.mainHull, hullColor)
+                                drawPath(RogPaths.centerDomeFill, pal.modeColor.copy(alpha = 0.40f))
+                                drawPath(RogPaths.centerDomeArc, pal.modeColor, style = RogPaths.stroke2_2)
+                                RogPaths.wingContoursLeft.forEach { (p, st) ->
+                                    drawPath(p, contourColor, style = st)
+                                }
+                                RogPaths.wingContoursRight.forEach { (p, st) ->
+                                    drawPath(p, contourColor, style = st)
+                                }
+                            }
+                            // Glowing white-core neon edge perimeter along the rotated spine
+                            withTransform({
+                                if (onLeft) {
+                                    translate(left = size.width + 127f * wScale, top = -74f * u)
+                                    rotate(degrees = 90f, pivot = Offset.Zero)
+                                    scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
+                                } else {
+                                    translate(left = -127f * wScale, top = size.height + 74f * u)
+                                    rotate(degrees = -90f, pivot = Offset.Zero)
+                                    scale(scaleX = u, scaleY = wScale, pivot = Offset.Zero)
+                                }
+                            }) {
+                                drawNeonLine(RogPaths.sideLine, pal.sideLine, RogPaths.neonSidePort)
+                            }
+                            withTransform({
+                                if (onLeft) {
+                                    translate(left = size.width + 127f * wScale, top = size.height + 74f * u)
+                                    rotate(degrees = 90f, pivot = Offset.Zero)
+                                    scale(scaleX = -u, scaleY = wScale, pivot = Offset.Zero)
+                                } else {
+                                    translate(left = -127f * wScale, top = -74f * u)
+                                    rotate(degrees = -90f, pivot = Offset.Zero)
+                                    scale(scaleX = -u, scaleY = wScale, pivot = Offset.Zero)
+                                }
+                            }) {
+                                drawNeonLine(RogPaths.sideLine, pal.sideLine, RogPaths.neonSidePort)
+                            }
+                        }
+                    },
+            )
 
             Column(
                 Modifier
@@ -972,7 +1000,7 @@ private fun RogPortraitEdgeCockpit(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("CPU", style = label(8.5.sp, 900).copy(fontStyle = FontStyle.Italic), color = pal.modeColor)
-                    Text("${snap.cpuUsageTotal}%", style = num(9.sp, 700), color = Color(0xCCFFFFFF))
+                    RogPortraitUsageText(isCpu = true)
                 }
 
                 // Top Wing: 2-Column Scrollable Pentas Toggles
@@ -991,11 +1019,7 @@ private fun RogPortraitEdgeCockpit(
                         .height(142.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .border(1.2.dp, pal.modeColor, RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.radialGradient(
-                                listOf(pal.dotGlow.copy(alpha = 0.42f), Color(0x66000000)),
-                            ),
-                        )
+                        .background(centerGlowBrush)
                         .padding(horizontal = 6.dp, vertical = 7.dp),
                 ) {
                     Column(
@@ -1008,8 +1032,7 @@ private fun RogPortraitEdgeCockpit(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Text(rememberClock(), style = num(8.5.sp, 600), color = Color(0xFF939393))
-                            RogBatteryGlyph(snap.batteryCapacity)
-                            Text("${snap.batteryCapacity}%", style = num(8.5.sp, 600), color = Color(0xFF939393))
+                            RogBatteryReadout(fontSizeSp = 8.5f, spacingDp = 5.dp)
                         }
 
                         Column(
@@ -1079,7 +1102,7 @@ private fun RogPortraitEdgeCockpit(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("GPU", style = label(8.5.sp, 900).copy(fontStyle = FontStyle.Italic), color = pal.modeColor)
-                    Text("${snap.gpuUsage}%", style = num(9.sp, 700), color = Color(0xCCFFFFFF))
+                    RogPortraitUsageText(isCpu = false)
                 }
             }
         }
@@ -1153,19 +1176,7 @@ private fun RogPortraitEdgeCockpit(
                             }
                         }
                     } else {
-                        val rtt = snap.net.rttMs
-                        val cpuGhz = if (snap.cpuFreqMaxKhz > 0L) String.format("%.1f", snap.cpuFreqMaxKhz / 1_000_000f) else "--"
-                        RogInfoMetric(R.drawable.sym_speed, "$liveFps", "FPS", pal.modeColor, Color.White)
-                        RogInfoMetric(R.drawable.sym_thermostat, "%.0f°".format(snap.cpuTempC), "C", pal.modeColor, Color.White)
-                        RogInfoMetric(
-                            R.drawable.sym_wifi,
-                            if (rtt > 0) "$rtt" else "--",
-                            "MS",
-                            pal.modeColor,
-                            rttColor(rtt, good = Color(0xFF00FF35), mid = Color(0xFFFFFF2C), bad = Color(0xFFFF0029)),
-                        )
-                        RogInfoMetric(R.drawable.sym_bolt, "%.1f".format(snap.batteryPowerW), "W", pal.modeColor, Color.White)
-                        RogInfoMetric(R.drawable.sym_developer_board, cpuGhz, "GHz", pal.modeColor, Color.White)
+                        RogPortraitLiveTelemetryColumn(modeColor = pal.modeColor)
                     }
                 }
             }
@@ -1194,17 +1205,120 @@ private fun RogPortraitEdgeCockpit(
 
 // ── Shared ROG Drawing & Control Primitives ──────────────────────────────────
 
+/** Leaf telemetry layer for the 6-segment diagonal CPU/GPU chevron bars so only this layer redraws per tick. */
+@Composable
+private fun RogSideBarChevronsLayer(
+    topCrop: Float,
+    pal: RogModePalette,
+    modifier: Modifier = Modifier,
+) {
+    val snap by LocalOverlay.current.bus.snapshot.collectAsState()
+    val cpuSegs = ((snap.cpuUsageTotal.coerceIn(0, 100) / 100f) * 6f).roundToInt().coerceIn(0, 6)
+    val gpuSegs = ((snap.gpuUsage.coerceIn(0, 100) / 100f) * 6f).roundToInt().coerceIn(0, 6)
+
+    Spacer(
+        modifier.drawWithCache {
+            val u = size.width / 2211f
+            val yOff = -topCrop * u
+            val fillBrush = Brush.verticalGradient(
+                0f to pal.modeColor,
+                1f to pal.barFillBottom,
+                startY = 36f,
+                endY = 401f,
+            )
+            val haloColor = pal.modeColor.copy(alpha = 0.22f)
+            onDrawBehind {
+                drawRogSideBarChevrons(u = u, yOff = yOff, leftSide = true, litSegs = cpuSegs, pal = pal, fillBrush = fillBrush, haloColor = haloColor)
+                drawRogSideBarChevrons(u = u, yOff = yOff, leftSide = false, litSegs = gpuSegs, pal = pal, fillBrush = fillBrush, haloColor = haloColor)
+            }
+        },
+    )
+}
+
+@Composable
+private fun RogLiveTelemetryRow(
+    modeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val o = LocalOverlay.current
+    val snap by o.bus.snapshot.collectAsState()
+    val fpsHistory by o.fps.realFpsHistory.collectAsState()
+    val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
+    val rtt = snap.net.rttMs
+    val cpuGhz = if (snap.cpuFreqMaxKhz > 0L) String.format("%.1f", snap.cpuFreqMaxKhz / 1_000_000f) else "--"
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RogInfoMetric(R.drawable.sym_speed, "$liveFps", "FPS", modeColor, Color.White)
+        RogInfoMetric(R.drawable.sym_thermostat, "%.0f°".format(snap.cpuTempC), "C", modeColor, Color.White)
+        RogInfoMetric(
+            R.drawable.sym_wifi,
+            if (rtt > 0) "$rtt" else "--",
+            "MS",
+            modeColor,
+            rttColor(rtt, good = Color(0xFF00FF35), mid = Color(0xFFFFFF2C), bad = Color(0xFFFF0029)),
+        )
+        RogInfoMetric(R.drawable.sym_bolt, formatWatts(snap.batteryPowerW), "W", modeColor, Color.White)
+        RogInfoMetric(R.drawable.sym_developer_board, cpuGhz, "GHz", modeColor, Color.White)
+    }
+}
+
+@Composable
+private fun RogPortraitLiveTelemetryColumn(modeColor: Color) {
+    val o = LocalOverlay.current
+    val snap by o.bus.snapshot.collectAsState()
+    val fpsHistory by o.fps.realFpsHistory.collectAsState()
+    val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
+    val rtt = snap.net.rttMs
+    val cpuGhz = if (snap.cpuFreqMaxKhz > 0L) String.format("%.1f", snap.cpuFreqMaxKhz / 1_000_000f) else "--"
+    RogInfoMetric(R.drawable.sym_speed, "$liveFps", "FPS", modeColor, Color.White)
+    RogInfoMetric(R.drawable.sym_thermostat, "%.0f°".format(snap.cpuTempC), "C", modeColor, Color.White)
+    RogInfoMetric(
+        R.drawable.sym_wifi,
+        if (rtt > 0) "$rtt" else "--",
+        "MS",
+        modeColor,
+        rttColor(rtt, good = Color(0xFF00FF35), mid = Color(0xFFFFFF2C), bad = Color(0xFFFF0029)),
+    )
+    RogInfoMetric(R.drawable.sym_bolt, formatWatts(snap.batteryPowerW), "W", modeColor, Color.White)
+    RogInfoMetric(R.drawable.sym_developer_board, cpuGhz, "GHz", modeColor, Color.White)
+}
+
+@Composable
+private fun RogBatteryReadout(
+    fontSizeSp: Float,
+    spacingDp: Dp = 4.dp,
+) {
+    val snap by LocalOverlay.current.bus.snapshot.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacingDp)) {
+        RogBatteryGlyph(snap.batteryCapacity)
+        Text(
+            "${snap.batteryCapacity}%",
+            style = num(fontSizeSp.sp, 600),
+            color = Color(0xFF939393),
+        )
+    }
+}
+
+@Composable
+private fun RogPortraitUsageText(isCpu: Boolean) {
+    val snap by LocalOverlay.current.bus.snapshot.collectAsState()
+    val pct = if (isCpu) snap.cpuUsageTotal else snap.gpuUsage
+    Text("$pct%", style = num(9.sp, 700), color = Color(0xCCFFFFFF))
+}
+
 /** Multi-pass white-hot core + neon glow bloom (`main_panel_side_line_halo_xmode.png`). */
 private fun DrawScope.drawNeonLine(
     path: Path,
     glowColor: Color,
-    coreWidth: Float,
-    haloWidth: Float,
+    strokes: RogNeonStrokes,
 ) {
-    drawPath(path, glowColor.copy(alpha = 0.16f), style = Stroke(haloWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    drawPath(path, glowColor.copy(alpha = 0.36f), style = Stroke(haloWidth * 0.52f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    drawPath(path, glowColor.copy(alpha = 0.85f), style = Stroke(coreWidth * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    drawPath(path, Color.White.copy(alpha = 0.96f), style = Stroke(coreWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(path, glowColor.copy(alpha = 0.16f), style = strokes.outer)
+    drawPath(path, glowColor.copy(alpha = 0.36f), style = strokes.mid)
+    drawPath(path, glowColor.copy(alpha = 0.85f), style = strokes.inner)
+    drawPath(path, Color.White.copy(alpha = 0.96f), style = strokes.core)
 }
 
 /** Draws exact 6-segment curved diagonal CPU/GPU chevrons (`main_panel_sidebar_bg.xml`). */
@@ -1214,6 +1328,8 @@ private fun DrawScope.drawRogSideBarChevrons(
     leftSide: Boolean,
     litSegs: Int,
     pal: RogModePalette,
+    fillBrush: Brush,
+    haloColor: Color,
 ) {
     withTransform({
         if (leftSide) {
@@ -1224,15 +1340,9 @@ private fun DrawScope.drawRogSideBarChevrons(
             scale(scaleX = -u, scaleY = u, pivot = Offset.Zero)
         }
     }) {
-        val fillBrush = Brush.verticalGradient(
-            0f to pal.modeColor,
-            1f to pal.barFillBottom,
-            startY = 36f,
-            endY = 401f,
-        )
         RogPaths.sideBarSegments.forEachIndexed { idx, segPath ->
             if (idx < litSegs) {
-                drawPath(segPath, pal.modeColor.copy(alpha = 0.22f), style = Stroke(6f))
+                drawPath(segPath, haloColor, style = RogPaths.stroke6_0)
                 drawPath(segPath, fillBrush)
             } else {
                 drawPath(segPath, pal.barTrack)
@@ -1285,11 +1395,14 @@ private fun RogInfoMetric(
     glowColor: Color,
     valueColor: Color,
 ) {
+    val glowBrush = remember(glowColor) {
+        Brush.radialGradient(listOf(glowColor.copy(alpha = 0.48f), Color.Transparent))
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Box(
             Modifier
                 .size(22.dp)
-                .background(Brush.radialGradient(listOf(glowColor.copy(alpha = 0.48f), Color.Transparent)), CircleShape),
+                .background(glowBrush, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Glyph(iconRes, Color.White, 14.dp)
@@ -1455,25 +1568,41 @@ private fun RogVerticalHexSlider(
 @Composable
 private fun RogBatteryGlyph(pct: Int) {
     val litBars = ((pct.coerceIn(0, 100) / 100f) * 6f).roundToInt().coerceIn(0, 6)
-    Canvas(Modifier.size(19.dp, 10.dp)) {
-        val bodyW = size.width - 2.dp.toPx()
-        drawRoundRect(Color(0xFF939393), size = Size(bodyW, size.height), cornerRadius = CornerRadius(1.5.dp.toPx()), style = Stroke(1.dp.toPx()))
-        drawRect(Color(0xFF939393), Offset(bodyW, size.height * 0.28f), Size(2.dp.toPx(), size.height * 0.44f))
-        val pad = 1.8.dp.toPx()
-        val innerW = bodyW - pad * 2
-        val step = innerW / 6f
-        for (i in 0 until litBars) {
-            val x = pad + i * step
-            val p = Path().apply {
-                moveTo(x + 1.dp.toPx(), pad)
-                lineTo(x + step - 0.7.dp.toPx(), pad)
-                lineTo(x + step - 1.5.dp.toPx(), size.height - pad)
-                lineTo(x, size.height - pad)
-                close()
-            }
-            drawPath(p, Color(0xFF00FF49))
-        }
-    }
+    Spacer(
+        Modifier
+            .size(19.dp, 10.dp)
+            .drawWithCache {
+                val bodyW = size.width - 2.dp.toPx()
+                val bodySize = Size(bodyW, size.height)
+                val bodyCorner = CornerRadius(1.5.dp.toPx())
+                val bodyStroke = Stroke(1.dp.toPx())
+                val capOffset = Offset(bodyW, size.height * 0.28f)
+                val capSize = Size(2.dp.toPx(), size.height * 0.44f)
+                val pad = 1.8.dp.toPx()
+                val innerW = bodyW - pad * 2
+                val step = innerW / 6f
+                val slant1 = 1.dp.toPx()
+                val slant2 = 0.7.dp.toPx()
+                val slant3 = 1.5.dp.toPx()
+                val barPaths = List(6) { i ->
+                    val x = pad + i * step
+                    Path().apply {
+                        moveTo(x + slant1, pad)
+                        lineTo(x + step - slant2, pad)
+                        lineTo(x + step - slant3, size.height - pad)
+                        lineTo(x, size.height - pad)
+                        close()
+                    }
+                }
+                onDrawBehind {
+                    drawRoundRect(Color(0xFF939393), size = bodySize, cornerRadius = bodyCorner, style = bodyStroke)
+                    drawRect(Color(0xFF939393), capOffset, capSize)
+                    for (i in 0 until litBars) {
+                        drawPath(barPaths[i], Color(0xFF00FF49))
+                    }
+                }
+            },
+    )
 }
 
 /** Scrollable ROG tactical wing grid (`main_panel_toggle.xml` / `main_panel_button.xml`). */

@@ -60,6 +60,26 @@ class LuwesSettingsTest {
     }
 
     @Test
+    fun targetFpsAndDynamicRoundTrip() {
+        val uncapped = LuwesSettings(
+            multiplier = LuwesSettings.OFF,
+            mode = Mode.DYNAMIC,
+            hudProtection = true,
+            engine = LuwesSettings.Engine.QUALCOMM,
+            pacing = LuwesSettings.PacingMode.TARGET_FPS,
+            targetFps = 120,
+            capReal = false,
+        )
+        assertTrue(uncapped.on)
+        assertArrayEquals(byteArrayOf(1, 0, 2, 5, 120, 0, 0, 0), uncapped.encode())
+        assertEquals(uncapped, LuwesSettings.decode(uncapped.encode()))
+
+        val capped = uncapped.copy(capReal = true, targetFps = 90)
+        assertArrayEquals(byteArrayOf(1, 0, 2, 13, 90, 0, 0, 0), capped.encode())
+        assertEquals(capped, LuwesSettings.decode(capped.encode()))
+    }
+
+    @Test
     fun anythingMalformedDecodesAsOff() {
         val good = byteArrayOf(1, 4, 0, 1, 0, 0, 0, 0)
         assertEquals(LuwesSettings(4, Mode.EXTRAPOLATE, true), LuwesSettings.decode(good))
@@ -71,8 +91,10 @@ class LuwesSettingsTest {
             good.copyOf().also { it[0] = 2 },  // major
             good.copyOf().also { it[1] = 1 },  // multiplier below 2
             good.copyOf().also { it[1] = 5 },  // multiplier above 4
-            good.copyOf().also { it[2] = 2 },  // mode
-            good.copyOf().also { it[3] = 4 },  // unknown flag
+            good.copyOf().also { it[2] = 3 },  // unknown mode
+            good.copyOf().also { it[3] = 16 }, // unknown flag
+            good.copyOf().also { it[3] = 8 },  // capReal without target pacing
+            good.copyOf().also { it[4] = 60 }, // targetFps in multiplier mode
             good.copyOf().also { it[7] = 1 },  // reserved
         )
         for (bytes in cases) assertFalse(LuwesSettings.decode(bytes).on)

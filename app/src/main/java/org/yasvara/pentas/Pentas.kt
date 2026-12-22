@@ -4,8 +4,12 @@
  */
 package org.yasvara.pentas
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import androidx.core.content.edit
 import dagger.hilt.android.HiltAndroidApp
@@ -24,6 +28,17 @@ class Pentas : Hilt_Pentas() {
     @Inject lateinit var icons: AppIconCache
 
     private val recovery by lazy { getSharedPreferences("pentas_recovery", MODE_PRIVATE) }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var startedActivities = 0
+    private var sessionActive = false
+
+    private val idleExitRunnable = Runnable {
+        if (!sessionActive && startedActivities == 0) {
+            banners.evictAll()
+            icons.clear()
+            Process.killProcess(Process.myPid())
+        }
+    }
 
     /** A stale resource table after an in-place update shows up here; respawn once to reload it. */
     override fun attachBaseContext(base: Context) {
@@ -34,6 +49,44 @@ class Pentas : Hilt_Pentas() {
     override fun onCreate() {
         super.onCreate()
         recovery.edit { putInt(KEY_RESTARTS, 0) }
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities++
+                cancelIdleExit()
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                scheduleIdleExitIfIdle()
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+    }
+
+    fun onSessionBound() {
+        sessionActive = true
+        cancelIdleExit()
+    }
+
+    fun onSessionEnded() {
+        sessionActive = false
+        scheduleIdleExitIfIdle()
+    }
+
+    private fun cancelIdleExit() {
+        mainHandler.removeCallbacks(idleExitRunnable)
+    }
+
+    private fun scheduleIdleExitIfIdle() {
+        mainHandler.removeCallbacks(idleExitRunnable)
+        if (!sessionActive && startedActivities == 0) {
+            mainHandler.postDelayed(idleExitRunnable, IDLE_EXIT_DELAY_MS)
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -54,5 +107,7 @@ class Pentas : Hilt_Pentas() {
 
     private companion object {
         const val KEY_RESTARTS = "restart_attempts"
+        // Exit before Android's 10s cached-app freezer so idle Pentas occupies 0 KB RAM.
+        const val IDLE_EXIT_DELAY_MS = 5_000L
     }
 }

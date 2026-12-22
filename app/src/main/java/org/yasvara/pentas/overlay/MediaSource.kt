@@ -55,6 +55,7 @@ class MediaSource @Inject constructor(@ApplicationContext private val context: C
         override fun onSessionDestroyed() { bind(null) }
     }
 
+    @Synchronized
     fun start() {
         if (listening) return
         listening = true
@@ -64,6 +65,7 @@ class MediaSource @Inject constructor(@ApplicationContext private val context: C
         }
     }
 
+    @Synchronized
     fun stop() {
         if (!listening) return
         listening = false

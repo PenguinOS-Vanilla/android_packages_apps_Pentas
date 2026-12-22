@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -74,6 +75,7 @@ import org.yasvara.pentas.overlay.theme.ThemeTileIcon
 import org.yasvara.pentas.overlay.theme.applyTierThermal
 import org.yasvara.pentas.overlay.theme.clearBackgroundMemory
 import org.yasvara.pentas.overlay.theme.currentThermalTier
+import org.yasvara.pentas.overlay.theme.formatWatts
 import org.yasvara.pentas.overlay.theme.openGameSettings
 import org.yasvara.pentas.overlay.theme.rememberBypassCharging
 import org.yasvara.pentas.overlay.theme.themeAccent
@@ -120,9 +122,6 @@ class HyperOsTheme @Inject constructor() : GamebarTheme {
         val haptic = LocalHapticFeedback.current
         val cfg = LocalConfiguration.current
         val isLand = cfg.screenWidthDp > cfg.screenHeightDp
-        val snap by o.bus.snapshot.collectAsState()
-        val fpsHistory by o.fps.realFpsHistory.collectAsState()
-        val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
         val pickerOpen by o.state.themePickerOpen
         val alpha = themePanelAlpha()
 
@@ -288,11 +287,6 @@ class HyperOsTheme @Inject constructor() : GamebarTheme {
                         ) {
                             // PerformancePanelViewNew (266dp wide, 10dp radius)
                             HyperOsPerformanceCard(
-                                liveFps = liveFps,
-                                cpuPct = snap.cpuUsageTotal,
-                                gpuPct = snap.gpuUsage,
-                                batteryPct = snap.batteryCapacity,
-                                charging = snap.batteryCharging,
                                 wildBoost = wildBoost,
                                 isLand = isLand,
                                 balanceColor = balanceBlue,
@@ -307,12 +301,10 @@ class HyperOsTheme @Inject constructor() : GamebarTheme {
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                HyperOsDualHeroCard(
-                                    title = "Clear memory",
-                                    subtitle = ramCleanedMsg ?: "Free up RAM · ${snap.ramPct.toInt()}%",
-                                    iconRes = R.drawable.sym_rocket_launch,
+                                HyperOsClearMemoryCard(
+                                    ramCleanedMsg = ramCleanedMsg,
                                     isLand = isLand,
-                                    accent = if (ramCleanedMsg != null) balanceBlue else Color.White,
+                                    balanceBlue = balanceBlue,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                         val freed = clearBackgroundMemory(ctx, o.pkg)
@@ -428,7 +420,6 @@ class HyperOsTheme @Inject constructor() : GamebarTheme {
                     } else {
                         // Tab 2: Real Pentas Studio / Engine Controls (never empty!)
                         HyperOsPentasStudioTab(
-                            snap = snap,
                             accent = if (wildBoost) wildRed else balanceBlue,
                             onClose = close,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -473,68 +464,94 @@ private fun HyperOsCyberNotchHeaderBackdrop(
     modifier: Modifier = Modifier,
 ) {
     val glowColor by animateColorAsState(if (wildBoost) wildColor else balanceColor, label = "miNotchGlow")
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        // Soft downward radial ambient glow
-        drawRect(
-            brush = Brush.verticalGradient(
+    val linePath = remember { Path() }
+    Spacer(
+        modifier.drawWithCache {
+            val w = size.width
+            val bgBrush = Brush.verticalGradient(
                 0f to glowColor.copy(alpha = 0.28f),
                 0.55f to glowColor.copy(alpha = 0.08f),
                 1f to Color.Transparent,
-            ),
-        )
-        // Stepped cyber-notch line framing the active tab (`___\___`)
-        val yLow = 34.dp.toPx()
-        val yHigh = 24.dp.toPx()
-        val mid = w * 0.5f
-        val notch = 10.dp.toPx()
-        val linePath = Path().apply {
-            if (activeTab == 0) {
-                moveTo(0f, yLow)
-                lineTo(mid - notch, yLow)
-                lineTo(mid + notch, yHigh)
-                lineTo(w, yHigh)
-            } else {
-                moveTo(0f, yHigh)
-                lineTo(mid - notch, yHigh)
-                lineTo(mid + notch, yLow)
-                lineTo(w, yLow)
-            }
-        }
-        drawPath(
-            linePath,
-            brush = Brush.horizontalGradient(
+            )
+            val lineBrush = Brush.horizontalGradient(
                 listOf(glowColor.copy(alpha = 0.15f), glowColor.copy(alpha = 0.85f), glowColor.copy(alpha = 0.15f)),
-            ),
-            style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round),
-        )
-    }
+            )
+            val lineStroke = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+            val yLow = 34.dp.toPx()
+            val yHigh = 24.dp.toPx()
+            val mid = w * 0.5f
+            val notch = 10.dp.toPx()
+            linePath.rewind()
+            if (activeTab == 0) {
+                linePath.moveTo(0f, yLow)
+                linePath.lineTo(mid - notch, yLow)
+                linePath.lineTo(mid + notch, yHigh)
+                linePath.lineTo(w, yHigh)
+            } else {
+                linePath.moveTo(0f, yHigh)
+                linePath.lineTo(mid - notch, yHigh)
+                linePath.lineTo(mid + notch, yLow)
+                linePath.lineTo(w, yLow)
+            }
+            onDrawBehind {
+                // Soft downward radial ambient glow
+                drawRect(brush = bgBrush)
+                // Stepped cyber-notch line framing the active tab (`___\___`)
+                drawPath(linePath, brush = lineBrush, style = lineStroke)
+            }
+        },
+    )
+}
+
+@Composable
+private fun HyperOsClearMemoryCard(
+    ramCleanedMsg: String?,
+    isLand: Boolean,
+    balanceBlue: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val snap by LocalOverlay.current.bus.snapshot.collectAsState()
+    HyperOsDualHeroCard(
+        title = "Clear memory",
+        subtitle = ramCleanedMsg ?: "Free up RAM · ${snap.ramPct.toInt()}%",
+        iconRes = R.drawable.sym_rocket_launch,
+        isLand = isLand,
+        accent = if (ramCleanedMsg != null) balanceBlue else Color.White,
+        onClick = onClick,
+        modifier = modifier,
+    )
 }
 
 @Composable
 private fun HyperOsPerformanceCard(
-    liveFps: Int,
-    cpuPct: Int,
-    gpuPct: Int,
-    batteryPct: Int,
-    charging: Boolean,
     wildBoost: Boolean,
     isLand: Boolean,
     balanceColor: Color,
     onSelectMode: (Boolean) -> Unit,
 ) {
-    val cardBrush = if (wildBoost) {
-        Brush.verticalGradient(
-            0f to Color(0x1A0C0C0C),
-            0.52f to Color(0x4D8F0000),
-            1f to Color(0x4DFF2203),
-        )
-    } else {
-        Brush.verticalGradient(
-            0f to Color(0x32000000),
-            1f to Color(0x48000000),
-        )
+    val o = LocalOverlay.current
+    val snap by o.bus.snapshot.collectAsState()
+    val fpsHistory by o.fps.realFpsHistory.collectAsState()
+    val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
+    val cpuPct = snap.cpuUsageTotal
+    val gpuPct = snap.gpuUsage
+    val batteryPct = snap.batteryCapacity
+    val charging = snap.batteryCharging
+
+    val cardBrush = remember(wildBoost) {
+        if (wildBoost) {
+            Brush.verticalGradient(
+                0f to Color(0x1A0C0C0C),
+                0.52f to Color(0x4D8F0000),
+                1f to Color(0x4DFF2203),
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to Color(0x32000000),
+                1f to Color(0x48000000),
+            )
+        }
     }
     val dialAccent = if (wildBoost) Color(0xFFFF4500) else Color(0xFF00D8FF)
     val dialAccent2 = if (wildBoost) Color(0xFFFF1800) else balanceColor
@@ -589,64 +606,82 @@ private fun HyperOsPerformanceCard(
                 .height(if (isLand) 74.dp else 88.dp),
         ) {
             // Neon circular FPS dial + horizontal laser-beam flare across full card width
-            Canvas(Modifier.fillMaxSize()) {
-                val cx = size.width / 2f
-                val cy = size.height * 0.48f
-                val radius = if (isLand) 31.dp.toPx() else 36.dp.toPx()
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val cx = size.width / 2f
+                        val cy = size.height * 0.48f
+                        val center = Offset(cx, cy)
+                        val radius = if (isLand) 31.dp.toPx() else 36.dp.toPx()
+                        val laserBrush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.32f to dialAccent.copy(alpha = 0.45f),
+                            0.5f to dialAccent,
+                            0.68f to dialAccent.copy(alpha = 0.45f),
+                            1f to Color.Transparent,
+                        )
+                        val laserStrokeW = 2.dp.toPx()
+                        val glowBrush = Brush.radialGradient(
+                            0f to dialAccent.copy(alpha = 0.34f),
+                            0.55f to dialAccent2.copy(alpha = 0.14f),
+                            1f to Color.Transparent,
+                            center = center,
+                            radius = radius * 1.95f,
+                        )
+                        val haloBrush = Brush.sweepGradient(
+                            0f to dialAccent2.copy(alpha = 0.35f),
+                            0.25f to dialAccent,
+                            0.5f to dialAccent2.copy(alpha = 0.35f),
+                            0.75f to dialAccent,
+                            1f to dialAccent2.copy(alpha = 0.35f),
+                            center = center,
+                        )
+                        val haloStroke = Stroke(width = 2.dp.toPx())
+                        val tickColor = dialAccent.copy(alpha = 0.72f)
+                        val tickStrokeW = 1.dp.toPx()
+                        val innerR = radius - 5.dp.toPx()
+                        val tickR = radius - 2.dp.toPx()
+                        val tickSegments = buildList(22) {
+                            for (deg in -50..50 step 10) {
+                                val rad1 = deg.toDouble() * PI / 180.0
+                                add(
+                                    Offset(cx + (innerR * cos(rad1)).toFloat(), cy + (innerR * sin(rad1)).toFloat()) to
+                                        Offset(cx + (tickR * cos(rad1)).toFloat(), cy + (tickR * sin(rad1)).toFloat()),
+                                )
+                                val rad2 = (180 - deg).toDouble() * PI / 180.0
+                                add(
+                                    Offset(cx + (innerR * cos(rad2)).toFloat(), cy + (innerR * sin(rad2)).toFloat()) to
+                                        Offset(cx + (tickR * cos(rad2)).toFloat(), cy + (tickR * sin(rad2)).toFloat()),
+                                )
+                            }
+                        }
 
-                // Horizontal neon laser-beam flare (`balance_mode.webp` / `performance_mode.webp`)
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        0.32f to dialAccent.copy(alpha = 0.45f),
-                        0.5f to dialAccent,
-                        0.68f to dialAccent.copy(alpha = 0.45f),
-                        1f to Color.Transparent,
-                    ),
-                    start = Offset(0f, cy),
-                    end = Offset(size.width, cy),
-                    strokeWidth = 2.dp.toPx(),
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        0f to dialAccent.copy(alpha = 0.34f),
-                        0.55f to dialAccent2.copy(alpha = 0.14f),
-                        1f to Color.Transparent,
-                        center = Offset(cx, cy),
-                        radius = radius * 1.95f,
-                    ),
-                )
-
-                // Dark dial core
-                drawCircle(Color(0xD90E1118), radius = radius, center = Offset(cx, cy))
-
-                // Glowing outer neon halo ring
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        0f to dialAccent2.copy(alpha = 0.35f),
-                        0.25f to dialAccent,
-                        0.5f to dialAccent2.copy(alpha = 0.35f),
-                        0.75f to dialAccent,
-                        1f to dialAccent2.copy(alpha = 0.35f),
-                        center = Offset(cx, cy),
-                    ),
-                    radius = radius,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = 2.dp.toPx()),
-                )
-
-                // Symmetrical left & right tachometer tick arcs inside dial
-                val innerR = radius - 5.dp.toPx()
-                val tickR = radius - 2.dp.toPx()
-                for (deg in -50..50 step 10) {
-                    listOf(deg.toDouble(), (180 - deg).toDouble()).forEach { a ->
-                        val rad = a * PI / 180.0
-                        val p0 = Offset(cx + (innerR * cos(rad)).toFloat(), cy + (innerR * sin(rad)).toFloat())
-                        val p1 = Offset(cx + (tickR * cos(rad)).toFloat(), cy + (tickR * sin(rad)).toFloat())
-                        drawLine(dialAccent.copy(alpha = 0.72f), p0, p1, strokeWidth = 1.dp.toPx())
-                    }
-                }
-            }
+                        onDrawBehind {
+                            // Horizontal neon laser-beam flare (`balance_mode.webp` / `performance_mode.webp`)
+                            drawLine(
+                                brush = laserBrush,
+                                start = Offset(0f, cy),
+                                end = Offset(size.width, cy),
+                                strokeWidth = laserStrokeW,
+                            )
+                            drawRect(brush = glowBrush)
+                            // Dark dial core
+                            drawCircle(Color(0xD90E1118), radius = radius, center = center)
+                            // Glowing outer neon halo ring
+                            drawCircle(
+                                brush = haloBrush,
+                                radius = radius,
+                                center = center,
+                                style = haloStroke,
+                            )
+                            // Symmetrical left & right tachometer tick arcs inside dial
+                            tickSegments.forEach { (p0, p1) ->
+                                drawLine(tickColor, p0, p1, strokeWidth = tickStrokeW)
+                            }
+                        }
+                    },
+            )
 
             // Center FPS number & label inside dial
             Column(
@@ -738,6 +773,17 @@ private fun HyperOsUsageColumn(
     val activeCount = ((pct.coerceIn(0, 100) / 100f) * 32).roundToInt()
     val startCol = if (wildBoost) Color(0xFFFF2203) else balanceColor
     val endCol = if (wildBoost) Color(0xFFFF7A00) else Color(0xFF3CEDFF)
+    val tickColors = remember(startCol, endCol) {
+        List(32) { i ->
+            val t = i / 32f
+            Color(
+                red = startCol.red + (endCol.red - startCol.red) * t,
+                green = startCol.green + (endCol.green - startCol.green) * t,
+                blue = startCol.blue + (endCol.blue - startCol.blue) * t,
+                alpha = 1f,
+            )
+        }
+    }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
@@ -751,20 +797,14 @@ private fun HyperOsUsageColumn(
             val ticks = 32
             val step = size.width / ticks
             val barW = (step * 0.52f).coerceAtLeast(1f)
+            val barSize = Size(barW, size.height)
+            val inactiveCol = Color(0x26FFFFFF)
             for (i in 0 until ticks) {
-                val x = i * step
-                val color = if (i < activeCount) {
-                    val t = i / ticks.toFloat()
-                    Color(
-                        red = startCol.red + (endCol.red - startCol.red) * t,
-                        green = startCol.green + (endCol.green - startCol.green) * t,
-                        blue = startCol.blue + (endCol.blue - startCol.blue) * t,
-                        alpha = 1f,
-                    )
-                } else {
-                    Color(0x26FFFFFF)
-                }
-                drawRect(color, topLeft = Offset(x, 0f), size = Size(barW, size.height))
+                drawRect(
+                    color = if (i < activeCount) tickColors[i] else inactiveCol,
+                    topLeft = Offset(i * step, 0f),
+                    size = barSize,
+                )
             }
         }
     }
@@ -929,22 +969,27 @@ private fun HyperOsBrightnessPillar(
 /** Authentic 2x2 rounded-squircle All Apps glyph (`gb_all_app_list_icon_normal.xml`). */
 @Composable
 private fun HyperOsAllAppsGlyph(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val gap = size.width * 0.14f
-        val cell = (size.width - gap) / 2f
-        val r = CornerRadius(cell * 0.34f, cell * 0.34f)
-        val brush = Brush.verticalGradient(listOf(Color.White, Color(0xCCFFFFFF)))
-        drawRoundRect(brush, Offset(0f, 0f), Size(cell, cell), r)
-        drawRoundRect(brush, Offset(cell + gap, 0f), Size(cell, cell), r)
-        drawRoundRect(brush, Offset(0f, cell + gap), Size(cell, cell), r)
-        drawRoundRect(brush, Offset(cell + gap, cell + gap), Size(cell, cell), r)
-    }
+    Spacer(
+        modifier.drawWithCache {
+            val gap = size.width * 0.14f
+            val cell = (size.width - gap) / 2f
+            val cellSize = Size(cell, cell)
+            val r = CornerRadius(cell * 0.34f, cell * 0.34f)
+            val brush = Brush.verticalGradient(listOf(Color.White, Color(0xCCFFFFFF)))
+            val step = cell + gap
+            onDrawBehind {
+                drawRoundRect(brush, Offset(0f, 0f), cellSize, r)
+                drawRoundRect(brush, Offset(step, 0f), cellSize, r)
+                drawRoundRect(brush, Offset(0f, step), cellSize, r)
+                drawRoundRect(brush, Offset(step, step), cellSize, r)
+            }
+        },
+    )
 }
 
 /** Tab 2 in HyperOS panel: Real Pentas engines, battery/bypass, media, and settings so zero space is empty. */
 @Composable
 private fun HyperOsPentasStudioTab(
-    snap: org.yasvara.pentas.telemetry.TelemetrySnapshot,
     accent: Color,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -962,41 +1007,15 @@ private fun HyperOsPentasStudioTab(
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         // Live thermal & battery card
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x14FFFFFF))
-                .clickable { o.state.open(Page.BATTERY) }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Power & Thermal", style = label(12.sp, 650), color = Color(0xF2FFFFFF))
-                Text(
-                    "CPU %.0f°C · Batt %.0f°C · %.1fW".format(snap.cpuTempC, snap.batteryTempC, snap.batteryPowerW),
-                    style = num(9.5.sp, 500),
-                    color = Color(0x99FFFFFF),
-                )
-            }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (bypassOn) accent else Color(0x1FFFFFFF))
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        toggleBypass()
-                    }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    if (bypassOn) "Bypass ON" else "Bypass",
-                    style = label(9.5.sp, 650),
-                    color = Color.White,
-                )
-            }
-        }
+        HyperOsPowerThermalCard(
+            accent = accent,
+            bypassOn = bypassOn,
+            onOpenBattery = { o.state.open(Page.BATTERY) },
+            onToggleBypass = {
+                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                toggleBypass()
+            },
+        )
 
         // Media controls if playing
         np?.let { n ->
@@ -1068,6 +1087,48 @@ private fun HyperOsPentasStudioTab(
             contentAlignment = Alignment.Center,
         ) {
             Text("Close Game Turbo", style = label(10.5.sp, 600), color = Color(0x99FFFFFF))
+        }
+    }
+}
+
+@Composable
+private fun HyperOsPowerThermalCard(
+    accent: Color,
+    bypassOn: Boolean,
+    onOpenBattery: () -> Unit,
+    onToggleBypass: () -> Unit,
+) {
+    val snap by LocalOverlay.current.bus.snapshot.collectAsState()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x14FFFFFF))
+            .clickable(onClick = onOpenBattery)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Power & Thermal", style = label(12.sp, 650), color = Color(0xF2FFFFFF))
+            Text(
+                "CPU %.0f°C · Batt %.0f°C · %sW".format(snap.cpuTempC, snap.batteryTempC, formatWatts(snap.batteryPowerW)),
+                style = num(9.5.sp, 500),
+                color = Color(0x99FFFFFF),
+            )
+        }
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (bypassOn) accent else Color(0x1FFFFFFF))
+                .clickable(onClick = onToggleBypass)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        ) {
+            Text(
+                if (bypassOn) "Bypass ON" else "Bypass",
+                style = label(9.5.sp, 650),
+                color = Color.White,
+            )
         }
     }
 }

@@ -27,6 +27,7 @@ import org.yasvara.pentas.lapis.LapisSettings
 import org.yasvara.pentas.luwes.LuwesSettings
 import org.yasvara.pentas.luwes.LuwesSettings.Engine
 import org.yasvara.pentas.luwes.LuwesSettings.Mode
+import org.yasvara.pentas.luwes.LuwesSettings.PacingMode
 import org.yasvara.pentas.luwes.LuwesStatus
 import org.yasvara.pentas.ui.kit.Block
 import org.yasvara.pentas.ui.kit.HapticToken
@@ -39,9 +40,8 @@ import org.yasvara.pentas.ui.kit.label
 import kotlin.math.roundToInt
 
 /**
- * Luwes frame generation for one game: the multiplier against the live panel rate, the mode, HUD
- * protection, the motion engine where Qualcomm's is installed, and Lapis, which hands the engine
- * the game's frame before its HUD. Shown only where the engine and a GPU motion source exist.
+ * Luwes frame generation for one game: pacing mode (Multiplier or Target FPS), frame generation
+ * mode (Extrapolate, Interpolate, Dynamic), HUD protection, motion engine, and Lapis.
  */
 @Composable
 fun LuwesEditor(pkg: String) {
@@ -61,8 +61,6 @@ fun LuwesEditor(pkg: String) {
                 if (!settings.on) return@withContext Poll()
                 val running = luwes.status(pkg).filterNotNull().maxByOrNull { it.state.ordinal }
                 val found = luwes.lapisStatus(pkg).filterNotNull().maxByOrNull { it.state.ordinal }
-                // Lapis decides whether to record at the game's start: turned on later, it waits
-                // for the next one.
                 val lapisWaits = lapis.on && found == null && running?.vulkan == true &&
                     running.state == LuwesStatus.State.RUNNING
                 Poll(running?.describe(), found?.describe(), luwes.needsRestart(pkg) || lapisWaits)
@@ -84,32 +82,99 @@ fun LuwesEditor(pkg: String) {
 
     Section("Luwes")
     Block(padding = 10.dp) {
-        val selected = if (settings.on) LuwesSettings.effective(settings.multiplier, hz) else LuwesSettings.OFF
+        val selectedMult = if (settings.pacing == PacingMode.MULTIPLIER && settings.on) {
+            LuwesSettings.effective(settings.multiplier, hz)
+        } else {
+            LuwesSettings.OFF
+        }
+        val selectedTarget = if (settings.pacing == PacingMode.TARGET_FPS && settings.on) {
+            settings.targetFps
+        } else {
+            0
+        }
         val (helpActive, onHelp) = rememberPreviewHelp(
             TunerPreviewSpec.Luwes(
-                multiplier = selected,
+                multiplier = if (settings.pacing == PacingMode.TARGET_FPS && settings.on) 2 else selectedMult,
                 extrapolate = settings.mode == Mode.EXTRAPOLATE,
                 hudProtection = settings.hudProtection,
                 qualcommAfme = settings.engine == Engine.QUALCOMM,
                 panelHz = hz.roundToInt(),
+                dynamic = settings.mode == Mode.DYNAMIC,
+                targetFps = selectedTarget,
             ),
         )
+        val headerValue = when {
+            !settings.on -> null
+            settings.pacing == PacingMode.TARGET_FPS ->
+                if (settings.capReal) "→ ${settings.targetFps} fps (capped)" else "→ ${settings.targetFps} fps"
+            else -> "${selectedMult}× uncapped"
+        }
         SettingRow(
             "Frame generation",
             tag = { if (restart) RestartTag() else LiveTag() },
-            value = if (selected >= LuwesSettings.MIN) "${LuwesSettings.cadence(selected, hz)} fps" else null,
+            value = headerValue,
             helpActive = helpActive,
             onHelp = onHelp,
         )
         Segmented(
-            listOf("Off" to LuwesSettings.OFF) + LuwesSettings.multipliers(hz).map { "$it×" to it },
-            selected = selected,
-            onSelect = { commit(settings.copy(multiplier = it)) },
+            listOf("Multiplier" to PacingMode.MULTIPLIER, "Target FPS" to PacingMode.TARGET_FPS),
+            selected = settings.pacing,
+            onSelect = { nextPacing ->
+                if (nextPacing == settings.pacing) return@Segmented
+                if (nextPacing == PacingMode.TARGET_FPS) {
+                    val defaultTarget = LuwesSettings.targetFpsPresets(hz).lastOrNull() ?: 120
+                    commit(
+                        settings.copy(
+                            pacing = PacingMode.TARGET_FPS,
+                            multiplier = LuwesSettings.OFF,
+                            targetFps = if (settings.on) defaultTarget else 0,
+                        ),
+                    )
+                } else {
+                    commit(
+                        settings.copy(
+                            pacing = PacingMode.MULTIPLIER,
+                            multiplier = if (settings.on) LuwesSettings.MIN else LuwesSettings.OFF,
+                            targetFps = 0,
+                            capReal = false,
+                        ),
+                    )
+                }
+            },
         )
+        if (settings.pacing == PacingMode.MULTIPLIER) {
+            Segmented(
+                listOf("Off" to LuwesSettings.OFF) + LuwesSettings.multipliers(hz).map { "$it×" to it },
+                selected = selectedMult,
+                onSelect = { commit(settings.copy(pacing = PacingMode.MULTIPLIER, multiplier = it, targetFps = 0, capReal = false)) },
+            )
+        } else {
+            Segmented(
+                listOf("Off" to 0) + LuwesSettings.targetFpsPresets(hz).map { "$it" to it },
+                selected = selectedTarget,
+                onSelect = {
+                    commit(
+                        settings.copy(
+                            pacing = PacingMode.TARGET_FPS,
+                            multiplier = LuwesSettings.OFF,
+                            targetFps = it,
+                            capReal = if (it == 0) false else settings.capReal,
+                        ),
+                    )
+                },
+            )
+        }
         if (settings.on) {
+            if (settings.pacing == PacingMode.TARGET_FPS) {
+                SwitchRow("Cap real FPS (power)", settings.capReal, { commit(settings.copy(capReal = it)) })
+            }
             SettingRow("Mode")
             Segmented(
-                listOf("Extrapolate" to Mode.EXTRAPOLATE, "Interpolate" to Mode.INTERPOLATE),
+                listOf(
+                    "Extrap" to Mode.EXTRAPOLATE,
+                    "Interp" to Mode.INTERPOLATE,
+                    "Dynamic" to Mode.DYNAMIC,
+                ),
                 selected = settings.mode,
                 onSelect = { commit(settings.copy(mode = it)) },
             )

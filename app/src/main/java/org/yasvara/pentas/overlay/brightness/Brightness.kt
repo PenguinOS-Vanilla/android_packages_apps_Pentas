@@ -73,6 +73,7 @@ class Brightness @Inject constructor(@ApplicationContext private val context: Co
 
     fun toggleAuto() = setAuto(!auto.value)
 
+    @Synchronized
     fun start() {
         if (observing) return
         observing = true
@@ -82,6 +83,7 @@ class Brightness @Inject constructor(@ApplicationContext private val context: Co
         refresh()
     }
 
+    @Synchronized
     fun dispose() {
         if (!observing) return
         observing = false

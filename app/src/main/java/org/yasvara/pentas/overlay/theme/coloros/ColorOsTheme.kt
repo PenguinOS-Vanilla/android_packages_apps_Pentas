@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -69,6 +70,7 @@ import org.yasvara.pentas.overlay.theme.ThemeQuickSwitcherOverlay
 import org.yasvara.pentas.overlay.theme.ThemeTileIcon
 import org.yasvara.pentas.overlay.theme.applyTierThermal
 import org.yasvara.pentas.overlay.theme.currentThermalTier
+import org.yasvara.pentas.overlay.theme.formatWatts
 import org.yasvara.pentas.overlay.theme.openGameSettings
 import org.yasvara.pentas.overlay.theme.rememberBypassCharging
 import org.yasvara.pentas.overlay.theme.themeAccent
@@ -133,10 +135,6 @@ internal fun OplusGameAssistantSurface(
     val haptic = LocalHapticFeedback.current
     val cfg = LocalConfiguration.current
     val isLand = cfg.screenWidthDp > cfg.screenHeightDp
-    val snap by o.bus.snapshot.collectAsState()
-    val fpsHistory by o.fps.realFpsHistory.collectAsState()
-    val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
-    val rttMs = snap.net.rttMs
     val pickerOpen by o.state.themePickerOpen
     val alpha = themePanelAlpha()
 
@@ -163,11 +161,13 @@ internal fun OplusGameAssistantSurface(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // 3 Vertical Navigation Tabs (`Performance`, `Tools`, `Me`)
-            val navTabs = listOf(
-                Triple("Perf", R.drawable.sym_speed, 0),
-                Triple("Tools", R.drawable.sym_widgets, 1),
-                Triple("Me", R.drawable.sym_tune, 2),
-            )
+            val navTabs = remember {
+                listOf(
+                    Triple("Perf", R.drawable.sym_speed, 0),
+                    Triple("Tools", R.drawable.sym_widgets, 1),
+                    Triple("Me", R.drawable.sym_tune, 2),
+                )
+            }
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -239,9 +239,6 @@ internal fun OplusGameAssistantSurface(
                     brandWordmark = brandWordmark,
                     hdrFeatureName = hdrFeatureName,
                     primaryAccent = primaryAccent,
-                    liveFps = liveFps,
-                    rttMs = rttMs,
-                    batteryPct = snap.batteryCapacity,
                     tier = tier,
                     onSelectTier = { idx ->
                         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -250,10 +247,6 @@ internal fun OplusGameAssistantSurface(
                 )
 
                 1 -> OplusToolsTab(
-                    liveFps = liveFps,
-                    rttMs = rttMs,
-                    batteryPct = snap.batteryCapacity,
-                    tempC = snap.batteryTempC,
                     primaryAccent = primaryAccent,
                     onJumpPerf = {
                         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -262,7 +255,6 @@ internal fun OplusGameAssistantSurface(
                 )
 
                 else -> OplusMeTab(
-                    snap = snap,
                     primaryAccent = primaryAccent,
                     onClose = close,
                 )
@@ -295,9 +287,6 @@ private fun OplusPerformanceTab(
     brandWordmark: String,
     hdrFeatureName: String,
     primaryAccent: Color,
-    liveFps: Int,
-    rttMs: Int,
-    batteryPct: Int,
     tier: Int,
     onSelectTier: (Int) -> Unit,
 ) {
@@ -310,6 +299,7 @@ private fun OplusPerformanceTab(
         else -> Color(0xFF7DDB1F) // Balanced vibrant green
     }
     val dialGlow by animateColorAsState(modeColor, label = "oplusDialGlow")
+    val arcPath = remember { Path() }
 
     Column(
         Modifier
@@ -325,26 +315,31 @@ private fun OplusPerformanceTab(
                 .height(183.dp),
         ) {
             // Subtle top curved horizon hairline arc & ambient glow
-            Canvas(Modifier.fillMaxSize()) {
-                val w = size.width
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to dialGlow.copy(alpha = 0.16f),
-                        0.6f to Color.Transparent,
-                    ),
-                )
-                val arcPath = Path().apply {
-                    moveTo(16.dp.toPx(), 16.dp.toPx())
-                    quadraticTo(w / 2f, 2.dp.toPx(), w - 16.dp.toPx(), 16.dp.toPx())
-                }
-                drawPath(
-                    arcPath,
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, dialGlow.copy(alpha = 0.55f), Color.Transparent),
-                    ),
-                    style = Stroke(1.dp.toPx()),
-                )
-            }
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val bgBrush = Brush.verticalGradient(
+                            0f to dialGlow.copy(alpha = 0.16f),
+                            0.6f to Color.Transparent,
+                        )
+                        val arcBrush = Brush.horizontalGradient(
+                            listOf(Color.Transparent, dialGlow.copy(alpha = 0.55f), Color.Transparent),
+                        )
+                        val arcStroke = Stroke(1.dp.toPx())
+                        val insetX = 16.dp.toPx()
+                        val endY = 16.dp.toPx()
+                        val ctrlY = 2.dp.toPx()
+                        arcPath.rewind()
+                        arcPath.moveTo(insetX, endY)
+                        arcPath.quadraticTo(w / 2f, ctrlY, w - insetX, endY)
+                        onDrawBehind {
+                            drawRect(brush = bgBrush)
+                            drawPath(arcPath, brush = arcBrush, style = arcStroke)
+                        }
+                    },
+            )
 
             // Centered italic engine wordmark (`HYPERBOOST` / `OP Gaming Core`)
             Text(
@@ -377,54 +372,14 @@ private fun OplusPerformanceTab(
             }
 
             // Dual Symmetrical Tachometer Dials (Left FPS clockwise, Right Network counter-clockwise) + Center Battery
-            Box(
-                Modifier
+            OplusPerformanceDialsRow(
+                dialGlow = dialGlow,
+                modifier = Modifier
                     .fillMaxWidth()
                     .height(114.dp)
                     .align(Alignment.TopCenter)
                     .padding(top = 26.dp, start = 4.dp, end = 4.dp),
-            ) {
-                OplusTachometerDial(
-                    title = "FPS",
-                    value = "$liveFps",
-                    unit = "fps",
-                    fraction = (liveFps / 120f).coerceIn(0.08f, 1f),
-                    clockwise = true,
-                    accent = dialGlow,
-                    modifier = Modifier.size(108.dp).align(Alignment.CenterStart),
-                )
-
-                // Center Battery Readout between the two dials
-                Column(
-                    Modifier.align(Alignment.Center).padding(top = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text("Battery", style = label(9.sp, 500), color = Color(0x8AFFFFFF))
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            "$batteryPct",
-                            style = num(16.sp, 800).copy(fontStyle = FontStyle.Italic),
-                            color = Color(0xE6FFFFFF),
-                        )
-                        Text(
-                            "%",
-                            style = label(8.sp, 600),
-                            color = Color(0xE6FFFFFF),
-                            modifier = Modifier.padding(bottom = 2.dp, start = 1.dp),
-                        )
-                    }
-                }
-
-                OplusTachometerDial(
-                    title = "Network",
-                    value = if (rttMs > 0) "$rttMs" else "--",
-                    unit = "ms",
-                    fraction = if (rttMs > 0) (1f - (rttMs / 200f).coerceIn(0f, 0.9f)) else 0.55f,
-                    clockwise = false,
-                    accent = dialGlow,
-                    modifier = Modifier.size(108.dp).align(Alignment.CenterEnd),
-                )
-            }
+            )
 
             // 3-Mode Sliding Pill Selector (`234dp x 34dp`, radius `17dp`, `#0DFFFFFF` track, `3dp` inset)
             Row(
@@ -438,11 +393,13 @@ private fun OplusPerformanceTab(
                     .padding(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val modes = listOf(
-                    "Low power" to Color(0xFF77DBDB),
-                    "Balanced" to Color(0xFF7DDB1F),
-                    "Pro Gamer" to Color(0xFFFA4F00),
-                )
+                val modes = remember {
+                    listOf(
+                        "Low power" to Color(0xFF77DBDB),
+                        "Balanced" to Color(0xFF7DDB1F),
+                        "Pro Gamer" to Color(0xFFFA4F00),
+                    )
+                }
                 modes.forEachIndexed { idx, (name, pillColor) ->
                     val selected = idx == tier
                     val bg by animateColorAsState(if (selected) pillColor else Color.Transparent, label = "oplusPill")
@@ -529,6 +486,61 @@ private fun OplusPerformanceTab(
 }
 
 @Composable
+private fun OplusPerformanceDialsRow(
+    dialGlow: Color,
+    modifier: Modifier = Modifier,
+) {
+    val o = LocalOverlay.current
+    val snap by o.bus.snapshot.collectAsState()
+    val fpsHistory by o.fps.realFpsHistory.collectAsState()
+    val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
+    val rttMs = snap.net.rttMs
+
+    Box(modifier) {
+        OplusTachometerDial(
+            title = "FPS",
+            value = "$liveFps",
+            unit = "fps",
+            fraction = (liveFps / 120f).coerceIn(0.08f, 1f),
+            clockwise = true,
+            accent = dialGlow,
+            modifier = Modifier.size(108.dp).align(Alignment.CenterStart),
+        )
+
+        // Center Battery Readout between the two dials
+        Column(
+            Modifier.align(Alignment.Center).padding(top = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Battery", style = label(9.sp, 500), color = Color(0x8AFFFFFF))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    "${snap.batteryCapacity}",
+                    style = num(16.sp, 800).copy(fontStyle = FontStyle.Italic),
+                    color = Color(0xE6FFFFFF),
+                )
+                Text(
+                    "%",
+                    style = label(8.sp, 600),
+                    color = Color(0xE6FFFFFF),
+                    modifier = Modifier.padding(bottom = 2.dp, start = 1.dp),
+                )
+            }
+        }
+
+        OplusTachometerDial(
+            title = "Network",
+            value = if (rttMs > 0) "$rttMs" else "--",
+            unit = "ms",
+            fraction = if (rttMs > 0) (1f - (rttMs / 200f).coerceIn(0f, 0.9f)) else 0.55f,
+            clockwise = false,
+            accent = dialGlow,
+            modifier = Modifier.size(108.dp).align(Alignment.CenterEnd),
+        )
+    }
+}
+
+@Composable
 private fun OplusTachometerDial(
     title: String,
     value: String,
@@ -538,53 +550,65 @@ private fun OplusTachometerDial(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
-    val animFrac by animateFloatAsState(fraction.coerceIn(0.05f, 1f), Kit.default(), label = "oplusDial")
+    val animFracState = animateFloatAsState(fraction.coerceIn(0.05f, 1f), Kit.default(), label = "oplusDial")
+    val wedgePath = remember { Path() }
     Box(modifier, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize().padding(8.dp)) {
-            val stroke = 3.5.dp.toPx()
-            val arcInset = stroke / 2f
-            val arcSize = Size(size.width - stroke, size.height - stroke)
-            val startDeg = if (clockwise) 130f else 50f
-            val totalSweep = if (clockwise) 235f else -235f
-            val activeSweep = totalSweep * animFrac
+        Spacer(
+            Modifier
+                .fillMaxSize()
+                .padding(8.dp)
+                .drawWithCache {
+                    val stroke = 3.5.dp.toPx()
+                    val arcInset = stroke / 2f
+                    val arcTopLeft = Offset(arcInset, arcInset)
+                    val arcSize = Size(size.width - stroke, size.height - stroke)
+                    val arcStroke = Stroke(stroke, cap = StrokeCap.Round)
+                    val startDeg = if (clockwise) 130f else 50f
+                    val totalSweep = if (clockwise) 235f else -235f
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val tipR = (size.minDimension / 2f) - 1.dp.toPx()
+                    val baseR = tipR - 9.dp.toPx()
 
-            // Track arc
-            drawArc(
-                color = Color(0x1CFFFFFF),
-                startAngle = startDeg,
-                sweepAngle = totalSweep,
-                useCenter = false,
-                topLeft = Offset(arcInset, arcInset),
-                size = arcSize,
-                style = Stroke(stroke, cap = StrokeCap.Round),
-            )
-            // Active tachometer arc
-            drawArc(
-                color = accent,
-                startAngle = startDeg,
-                sweepAngle = activeSweep,
-                useCenter = false,
-                topLeft = Offset(arcInset, arcInset),
-                size = arcSize,
-                style = Stroke(stroke, cap = StrokeCap.Round),
-            )
-            // Radial triangular pointer wedge (`perf_dashboard_normal_pointer.xml`)
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val angleRad = (startDeg + activeSweep) * PI / 180.0
-            val tipR = (size.minDimension / 2f) - 1.dp.toPx()
-            val baseR = tipR - 9.dp.toPx()
-            val tip = Offset(cx + (tipR * cos(angleRad)).toFloat(), cy + (tipR * sin(angleRad)).toFloat())
-            val b1 = Offset(cx + (baseR * cos(angleRad - 0.14)).toFloat(), cy + (baseR * sin(angleRad - 0.14)).toFloat())
-            val b2 = Offset(cx + (baseR * cos(angleRad + 0.14)).toFloat(), cy + (baseR * sin(angleRad + 0.14)).toFloat())
-            val wedge = Path().apply {
-                moveTo(tip.x, tip.y)
-                lineTo(b1.x, b1.y)
-                lineTo(b2.x, b2.y)
-                close()
-            }
-            drawPath(wedge, accent)
-        }
+                    onDrawBehind {
+                        val activeSweep = totalSweep * animFracState.value
+                        // Track arc
+                        drawArc(
+                            color = Color(0x1CFFFFFF),
+                            startAngle = startDeg,
+                            sweepAngle = totalSweep,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = arcStroke,
+                        )
+                        // Active tachometer arc
+                        drawArc(
+                            color = accent,
+                            startAngle = startDeg,
+                            sweepAngle = activeSweep,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = arcStroke,
+                        )
+                        // Radial triangular pointer wedge (`perf_dashboard_normal_pointer.xml`)
+                        val angleRad = (startDeg + activeSweep) * PI / 180.0
+                        val tipX = cx + (tipR * cos(angleRad)).toFloat()
+                        val tipY = cy + (tipR * sin(angleRad)).toFloat()
+                        val b1X = cx + (baseR * cos(angleRad - 0.14)).toFloat()
+                        val b1Y = cy + (baseR * sin(angleRad - 0.14)).toFloat()
+                        val b2X = cx + (baseR * cos(angleRad + 0.14)).toFloat()
+                        val b2Y = cy + (baseR * sin(angleRad + 0.14)).toFloat()
+                        wedgePath.rewind()
+                        wedgePath.moveTo(tipX, tipY)
+                        wedgePath.lineTo(b1X, b1Y)
+                        wedgePath.lineTo(b2X, b2Y)
+                        wedgePath.close()
+                        drawPath(wedgePath, accent)
+                    }
+                },
+        )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(title, style = label(9.5.sp, 500), color = Color(0xE6FFFFFF))
             Text(
@@ -663,10 +687,6 @@ private fun OplusPerfActionRow(
 /** Tab 2: Tools (`assistant_panel_toolkit_tab.xml`). */
 @Composable
 private fun OplusToolsTab(
-    liveFps: Int,
-    rttMs: Int,
-    batteryPct: Int,
-    tempC: Float,
     primaryAccent: Color,
     onJumpPerf: () -> Unit,
 ) {
@@ -685,28 +705,7 @@ private fun OplusToolsTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Compact 3-column performance header bar (`performance_panel_small_layout.xml`)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onJumpPerf)
-                .padding(vertical = 4.dp, horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("FPS", style = label(9.5.sp, 500), color = Color(0x99FFFFFF))
-                Text("$liveFps", style = num(10.5.sp, 700), color = primaryAccent)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Net", style = label(9.5.sp, 500), color = Color(0x99FFFFFF))
-                Text(if (rttMs > 0) "${rttMs}ms" else "--", style = num(10.5.sp, 700), color = primaryAccent)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("%.0f°C".format(tempC), style = label(9.5.sp, 500), color = Color(0x99FFFFFF))
-                Text("$batteryPct%", style = num(10.5.sp, 700), color = primaryAccent)
-            }
-        }
+        OplusToolsPerfHeader(primaryAccent = primaryAccent, onJumpPerf = onJumpPerf)
 
         // Full-width `36dp` Pill Brightness Slider (`oplus_toggle_slider_view_layout.xml`: `#0FFFFFFF` / `#A5FFFFFF`, integrated lock)
         OplusBrightnessPillSlider(
@@ -894,10 +893,44 @@ private fun OplusToolCell(
     }
 }
 
+@Composable
+private fun OplusToolsPerfHeader(
+    primaryAccent: Color,
+    onJumpPerf: () -> Unit,
+) {
+    val o = LocalOverlay.current
+    val snap by o.bus.snapshot.collectAsState()
+    val fpsHistory by o.fps.realFpsHistory.collectAsState()
+    val liveFps = (fpsHistory.lastOrNull() ?: 60f).roundToInt()
+    val rttMs = snap.net.rttMs
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onJumpPerf)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("FPS", style = label(9.5.sp, 500), color = Color(0x99FFFFFF))
+            Text("$liveFps", style = num(10.5.sp, 700), color = primaryAccent)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Net", style = label(9.5.sp, 500), color = Color(0x99FFFFFF))
+            Text(if (rttMs > 0) "${rttMs}ms" else "--", style = num(10.5.sp, 700), color = primaryAccent)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("%.0f°C".format(snap.batteryTempC), style = label(9.5.sp, 500), color = Color(0x99FFFFFF))
+            Text("${snap.batteryCapacity}%", style = num(10.5.sp, 700), color = primaryAccent)
+        }
+    }
+}
+
 /** Tab 3: Me / Pentas Hub (zero empty space). */
 @Composable
 private fun OplusMeTab(
-    snap: org.yasvara.pentas.telemetry.TelemetrySnapshot,
     primaryAccent: Color,
     onClose: () -> Unit,
 ) {
@@ -916,31 +949,7 @@ private fun OplusMeTab(
         Text("System & Pentas", style = label(13.sp, 700), color = Color(0xE6FFFFFF))
 
         // Live telemetry mini-card
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x0DFFFFFF))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text("CPU", style = label(9.sp), color = Color(0x8AFFFFFF))
-                Text("${snap.cpuUsageTotal}%", style = num(13.sp, 700), color = Color(0xE6FFFFFF))
-            }
-            Column {
-                Text("GPU", style = label(9.sp), color = Color(0x8AFFFFFF))
-                Text("${snap.gpuUsage}%", style = num(13.sp, 700), color = Color(0xE6FFFFFF))
-            }
-            Column {
-                Text("Temp", style = label(9.sp), color = Color(0x8AFFFFFF))
-                Text("%.0f°C".format(snap.cpuTempC), style = num(13.sp, 700), color = primaryAccent)
-            }
-            Column {
-                Text("Power", style = label(9.sp), color = Color(0x8AFFFFFF))
-                Text("%.1fW".format(snap.batteryPowerW), style = num(13.sp, 700), color = Color(0xE6FFFFFF))
-            }
-        }
+        OplusMeTelemetryCard(primaryAccent = primaryAccent)
 
         OplusPerfActionRow(
             title = if (bypassOn) "Bypass Charging · ON" else "Bypass Charging · OFF",
@@ -975,6 +984,36 @@ private fun OplusMeTab(
             contentAlignment = Alignment.Center,
         ) {
             Text("Close Assistant", style = label(10.5.sp, 600), color = Color(0x8AFFFFFF))
+        }
+    }
+}
+
+@Composable
+private fun OplusMeTelemetryCard(primaryAccent: Color) {
+    val snap by LocalOverlay.current.bus.snapshot.collectAsState()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x0DFFFFFF))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column {
+            Text("CPU", style = label(9.sp), color = Color(0x8AFFFFFF))
+            Text("${snap.cpuUsageTotal}%", style = num(13.sp, 700), color = Color(0xE6FFFFFF))
+        }
+        Column {
+            Text("GPU", style = label(9.sp), color = Color(0x8AFFFFFF))
+            Text("${snap.gpuUsage}%", style = num(13.sp, 700), color = Color(0xE6FFFFFF))
+        }
+        Column {
+            Text("Temp", style = label(9.sp), color = Color(0x8AFFFFFF))
+            Text("%.0f°C".format(snap.cpuTempC), style = num(13.sp, 700), color = primaryAccent)
+        }
+        Column {
+            Text("Power", style = label(9.sp), color = Color(0x8AFFFFFF))
+            Text("${formatWatts(snap.batteryPowerW)}W", style = num(13.sp, 700), color = Color(0xE6FFFFFF))
         }
     }
 }

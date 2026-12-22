@@ -66,21 +66,8 @@ class ThermalController @Inject constructor(
     private var batterySaverActive = false
     private var savedPeakRefreshRate = 120f
 
-    // ── HBM / DC dimming state ──────────────────────────────────────────────
-    private var hbmActive = false
-    private var savedBrightness = 128
-    private var savedAutoBrightness = 0
-    private var hbmTimeoutMinutes = 5
-    private var dcDimmingActive = false
-
-    private val hbmTimeoutRunnable = Runnable {
-        if (hbmActive) {
-            Log.i(TAG, "HBM auto-timeout after $hbmTimeoutMinutes minutes")
-            Settings.System.putIntForUser(
-                resolver, ThermalProfiles.KEY_HBM_ENABLED, 0, UserHandle.USER_CURRENT
-            ) // observer applies the change
-        }
-    }
+    // HBM & DC dimming disp_param writes are owned exclusively by system_server's
+    // ThermalPolicyBridge so Pentas never races with system_server on disp_param.
 
     @Volatile
     private var started = false
@@ -216,8 +203,6 @@ class ThermalController @Inject constructor(
         applyTempOffset()
         applyChargingProfile()
         applyBypassCharging(fromExplicitToggle = false)
-        applyHbm()
-        applyDcDimming()
     }
 
     private fun applyChargingProfile() {
@@ -378,67 +363,6 @@ class ThermalController @Inject constructor(
         }
     }
 
-    // ── HBM (High Brightness Mode) ──────────────────────────────────────────
-
-    private fun applyHbm() {
-        val enable = Settings.System.getIntForUser(
-            resolver, ThermalProfiles.KEY_HBM_ENABLED, 0, UserHandle.USER_CURRENT
-        ) == 1
-        hbmTimeoutMinutes = Settings.System.getIntForUser(
-            resolver, ThermalProfiles.KEY_HBM_TIMEOUT, 5, UserHandle.USER_CURRENT
-        )
-
-        if (enable && !hbmActive) {
-            savedBrightness = Settings.System.getIntForUser(
-                resolver, Settings.System.SCREEN_BRIGHTNESS, 128, UserHandle.USER_CURRENT
-            )
-            savedAutoBrightness = Settings.System.getIntForUser(
-                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0, UserHandle.USER_CURRENT
-            )
-            Settings.System.putIntForUser(
-                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
-                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, UserHandle.USER_CURRENT
-            )
-            KernelNodeIO.write(ThermalNodes.DISP_PARAM, ThermalNodes.DISP_PARAM_HBM_ON)
-            Settings.System.putIntForUser(
-                resolver, Settings.System.SCREEN_BRIGHTNESS, 255, UserHandle.USER_CURRENT
-            )
-            hbmActive = true
-
-            handler.removeCallbacks(hbmTimeoutRunnable)
-            if (hbmTimeoutMinutes > 0) {
-                handler.postDelayed(hbmTimeoutRunnable, hbmTimeoutMinutes * 60_000L)
-            }
-            Log.i(TAG, "HBM ON (saved brightness=$savedBrightness, timeout=${hbmTimeoutMinutes}min)")
-        } else if (!enable && hbmActive) {
-            KernelNodeIO.write(ThermalNodes.DISP_PARAM, ThermalNodes.DISP_PARAM_HBM_OFF)
-            Settings.System.putIntForUser(
-                resolver, Settings.System.SCREEN_BRIGHTNESS, savedBrightness,
-                UserHandle.USER_CURRENT
-            )
-            Settings.System.putIntForUser(
-                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, savedAutoBrightness,
-                UserHandle.USER_CURRENT
-            )
-            hbmActive = false
-            handler.removeCallbacks(hbmTimeoutRunnable)
-            Log.i(TAG, "HBM OFF (restored brightness=$savedBrightness)")
-        }
-    }
-
-    private fun applyDcDimming() {
-        val enable = Settings.System.getIntForUser(
-            resolver, ThermalProfiles.KEY_DC_DIMMING, 0, UserHandle.USER_CURRENT
-        ) == 1
-        if (enable != dcDimmingActive) {
-            KernelNodeIO.write(
-                ThermalNodes.DISP_PARAM,
-                if (enable) ThermalNodes.DISP_PARAM_DC_ON else ThermalNodes.DISP_PARAM_DC_OFF
-            )
-            dcDimmingActive = enable
-        }
-    }
-
     // ── Battery Saver integration ───────────────────────────────────────────
 
     private fun onBatterySaverChanged() {
@@ -532,9 +456,6 @@ class ThermalController @Inject constructor(
             ThermalProfiles.KEY_APP_PROFILES,
             ThermalProfiles.KEY_CUSTOM_PROFILES,
             ThermalProfiles.KEY_BYPASS_CHARGING,
-            ThermalProfiles.KEY_HBM_ENABLED,
-            ThermalProfiles.KEY_HBM_TIMEOUT,
-            ThermalProfiles.KEY_DC_DIMMING,
         ).forEach {
             resolver.registerContentObserver(
                 Settings.System.getUriFor(it), false, observer, UserHandle.USER_ALL
@@ -566,9 +487,6 @@ class ThermalController @Inject constructor(
                 reconcile()
             }
             uri.contains(ThermalProfiles.KEY_BYPASS_CHARGING) -> applyBypassCharging()
-            uri.contains(ThermalProfiles.KEY_HBM_ENABLED) ||
-                uri.contains(ThermalProfiles.KEY_HBM_TIMEOUT) -> applyHbm()
-            uri.contains(ThermalProfiles.KEY_DC_DIMMING) -> applyDcDimming()
             else -> applyAll()
         }
     }
