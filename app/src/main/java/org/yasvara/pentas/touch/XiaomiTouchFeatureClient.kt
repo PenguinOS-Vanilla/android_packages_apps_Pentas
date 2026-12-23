@@ -40,6 +40,14 @@ object XiaomiTouchFeatureClient {
     private const val TRANSACT_GET_MODE_WHITELIST = 11
     private const val TRANSACT_SET_MODE_PACKAGE_NAME = 14
 
+    /** HIDL 1.0 transact codes: the method order in ITouchFeature.hal, which isn't AIDL's. */
+    private const val HIDL_SET_MODE_VALUE = 1
+    private const val HIDL_GET_MODE_CUR_VALUE = 2
+    private const val HIDL_GET_MODE_MAX_VALUE = 3
+    private const val HIDL_GET_MODE_MIN_VALUE = 4
+    private const val HIDL_GET_MODE_DEFAULT_VALUE = 5
+    private const val HIDL_GET_MODE_VALUE = 7
+
     // ──────────────────────────────────────────────────────────────────
     // Touch Mode IDs — Complete list from RE
     // ──────────────────────────────────────────────────────────────────
@@ -174,7 +182,7 @@ object XiaomiTouchFeatureClient {
     /** `Touch_Mode_NUM`: the driver ignores modes at or above it. */
     private const val KERNEL_MODE_NUM = 38
 
-    /** Modes above [KERNEL_MODE_NUM] the HAL acts on itself; verified on NT36532. */
+    /** Modes above [KERNEL_MODE_NUM] the AIDL HAL acts on itself; verified on NT36532. HIDL 1.0 has none. */
     private val HAL_CONSUMED_MODES = setOf(
         MODE_SUPER_REPORT_RATE,
         MODE_MOVE_JITTER,
@@ -189,27 +197,9 @@ object XiaomiTouchFeatureClient {
         MODE_GAME_PACKAGE_NAME,
     )
 
-    /**
-     * The THP and OSS THP settings. Only an AIDL HAL gets them: HIDL 1.0 predates them and hands
-     * a mode it doesn't know straight to the driver.
-     */
-    private val AIDL_ONLY_MODES = setOf(
-        MODE_THP_HAL_REPORT_RATE,
-        MODE_THP_HIGH_REPORT_RATE,
-        MODE_THP_FINE_UP_THRESHOLD,
-        MODE_THP_FINE_TOLERANCE,
-        MODE_THP_FINE_AIM_SENSITIVITY,
-        MODE_THP_FINE_TAP_STABILITY,
-        MODE_THP_FINE_EDGE_FILTER,
-        MODE_YASVARA_THP_INTERP_RATE,
-        MODE_YASVARA_THP_DAMPING,
-        MODE_YASVARA_THP_PROFILE,
-    )
-
     /** Whether [modeId] has any effect on this device; the HAL reports success either way. */
     fun isModeSupported(modeId: Int): Boolean =
-        (modeId < KERNEL_MODE_NUM || modeId in HAL_CONSUMED_MODES) &&
-            (modeId != MODE_GAME_PACKAGE_NAME || getHidlService() == null || getAidlService() != null)
+        modeId < KERNEL_MODE_NUM || (modeId in HAL_CONSUMED_MODES && getHidlService() == null)
 
     /**
      * Probes whether the Yasvara OSS THP interpolation extension ([MODE_YASVARA_THP_INTERP_RATE])
@@ -234,6 +224,8 @@ object XiaomiTouchFeatureClient {
     @Volatile private var nextAidlLookupMs = 0L
     @Volatile private var cachedHidlBinder: Any? = null
     @Volatile private var nextHidlLookupMs = 0L
+    /** The HIDL HAL is there, but the driver behind it can't take its modes. */
+    @Volatile private var hidlRefused = false
     @Volatile private var packageApiWarningLogged = false
 
     @Volatile
@@ -250,7 +242,7 @@ object XiaomiTouchFeatureClient {
     }
 
 
-    /** The AIDL V3 service exists on newer vendor stacks; this Marble build exposes HIDL 1.0. */
+    /** The AIDL V3 service exists on newer vendor stacks; sm8450 builds expose HIDL 1.0. */
     private fun getAidlService(): IBinder? {
         cachedBinder?.let {
             if (it.isBinderAlive) return it
@@ -258,6 +250,7 @@ object XiaomiTouchFeatureClient {
             cachedOssThpBinder = null
             cachedOssThpSupported = false
         }
+        if (hidlRefused) return null
         val now = SystemClock.elapsedRealtime()
         if (now < nextAidlLookupMs) return null
         val service = try {
@@ -279,9 +272,16 @@ object XiaomiTouchFeatureClient {
         return cachedBinder
     }
 
-    /** Resolve HIDL without waiting indefinitely on devices that only ship the AIDL service. */
+    /**
+     * Resolve HIDL without waiting indefinitely on devices that only ship the AIDL service.
+     *
+     * The HAL hands the driver {panel, mode, value}, but the reworked xiaomi_touch driver reads
+     * {mode, value}: there every set would land on mode 0, the single-tap gesture. So a new service
+     * is first asked for a maximum, which changes nothing and which that driver refuses.
+     */
     private fun getHidlService(): Any? {
         cachedHidlBinder?.let { return it }
+        if (hidlRefused) return null
         val now = SystemClock.elapsedRealtime()
         if (now < nextHidlLookupMs) return null
         return try {
@@ -291,12 +291,17 @@ object XiaomiTouchFeatureClient {
             ).invoke(null, HIDL_DESCRIPTOR, HIDL_INSTANCE, false)
             if (service == null) {
                 nextHidlLookupMs = now + LOOKUP_BACKOFF_MS
-                null
-            } else {
-                cachedHidlBinder = service
-                nextHidlLookupMs = 0L
-                service
+                return null
             }
+            val max = hidlInt(service, HIDL_GET_MODE_MAX_VALUE, DISPLAY_PRIMARY, MODE_GAME_MODE) ?: return null
+            if (max <= 0) {
+                Log.i(TAG, "The touch driver doesn't take the HIDL HAL's modes; leaving the HAL alone")
+                hidlRefused = true
+                return null
+            }
+            cachedHidlBinder = service
+            nextHidlLookupMs = 0L
+            service
         } catch (_: Exception) {
             nextHidlLookupMs = now + LOOKUP_BACKOFF_MS
             null
@@ -320,11 +325,11 @@ object XiaomiTouchFeatureClient {
      * Reflection keeps the app build independent of a generated vendor Java stub.
      */
     private fun <T> transactHidl(
+        binder: Any,
         code: Int,
         writeArgs: (Class<*>, Any) -> Unit,
         readReply: (Class<*>, Any) -> T,
     ): T? {
-        val binder = getHidlService() ?: return null
         var request: Any? = null
         var reply: Any? = null
         var parcelClass: Class<*>? = null
@@ -356,7 +361,8 @@ object XiaomiTouchFeatureClient {
         }
     }
 
-    private fun hidlInt(code: Int, vararg args: Int): Int? = transactHidl(
+    private fun hidlInt(binder: Any, code: Int, vararg args: Int): Int? = transactHidl(
+        binder,
         code,
         writeArgs = { parcel, request ->
             val writeInt = parcel.getMethod("writeInt32", Int::class.javaPrimitiveType)
@@ -378,9 +384,9 @@ object XiaomiTouchFeatureClient {
 
     /** Sets [modeId] on [displayId]; true when the HAL call succeeded. */
     fun setTouchMode(displayId: Int, modeId: Int, value: Int): Boolean {
-        // Prefer HIDL on this device; HIDL 1.0 setModeValue is transaction 8.
-        if (getHidlService() != null) {
-            return modeId !in AIDL_ONLY_MODES && hidlInt(8, displayId, modeId, value) == 0
+        // HIDL 1.0 passes every mode straight to the driver, so only the driver's own modes go there.
+        getHidlService()?.let {
+            return modeId < KERNEL_MODE_NUM && hidlInt(it, HIDL_SET_MODE_VALUE, displayId, modeId, value) == 0
         }
         val binder = getAidlService() ?: return false
 
@@ -407,9 +413,10 @@ object XiaomiTouchFeatureClient {
         }
     }
 
-    /** Getter transaction IDs 1–4 are shared by AIDL V3 and HIDL 1.0. */
-    private fun getModeInt(transactCode: Int, displayId: Int, modeId: Int): Int {
-        if (getHidlService() != null) return hidlInt(transactCode, displayId, modeId) ?: -1
+    private fun getModeInt(transactCode: Int, hidlCode: Int, displayId: Int, modeId: Int): Int {
+        getHidlService()?.let {
+            return if (modeId < KERNEL_MODE_NUM) hidlInt(it, hidlCode, displayId, modeId) ?: -1 else -1
+        }
         val binder = getAidlService() ?: return -1
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
@@ -441,16 +448,16 @@ object XiaomiTouchFeatureClient {
     }
 
     fun getModeCurValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
-        getModeInt(TRANSACT_GET_MODE_CUR_VALUE, displayId, modeId)
+        getModeInt(TRANSACT_GET_MODE_CUR_VALUE, HIDL_GET_MODE_CUR_VALUE, displayId, modeId)
 
     fun getModeDefaultValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
-        getModeInt(TRANSACT_GET_MODE_DEFAULT_VALUE, displayId, modeId)
+        getModeInt(TRANSACT_GET_MODE_DEFAULT_VALUE, HIDL_GET_MODE_DEFAULT_VALUE, displayId, modeId)
 
     fun getModeMaxValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
-        getModeInt(TRANSACT_GET_MODE_MAX_VALUE, displayId, modeId)
+        getModeInt(TRANSACT_GET_MODE_MAX_VALUE, HIDL_GET_MODE_MAX_VALUE, displayId, modeId)
 
     fun getModeMinValue(modeId: Int, displayId: Int = DISPLAY_PRIMARY): Int =
-        getModeInt(TRANSACT_GET_MODE_MIN_VALUE, displayId, modeId)
+        getModeInt(TRANSACT_GET_MODE_MIN_VALUE, HIDL_GET_MODE_MIN_VALUE, displayId, modeId)
 
     fun getModeBounds(modeId: Int, displayId: Int = DISPLAY_PRIMARY): ModeBounds = ModeBounds(
         min = getModeMinValue(modeId, displayId),
@@ -461,9 +468,10 @@ object XiaomiTouchFeatureClient {
 
     /** Get an integer array for a specific mode value query. */
     fun getModeValue(modeId: Int): IntArray? {
-        if (getHidlService() != null) {
+        getHidlService()?.let { hidl ->
             val values = transactHidl(
-                5,
+                hidl,
+                HIDL_GET_MODE_VALUE,
                 writeArgs = { parcel, request ->
                     val writeInt = parcel.getMethod("writeInt32", Int::class.javaPrimitiveType)
                     writeInt.invoke(request, DISPLAY_PRIMARY)
