@@ -48,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.yasvara.pentas.overlay.capture.GameScreenshotUtil
 import org.yasvara.pentas.overlay.capture.ScreenshotUtil
@@ -101,6 +102,8 @@ class Sidebar @Inject constructor(
     private var widgetsBelowPanel = 0
     private var scope: CoroutineScope? = null
     private var sourcesJob: kotlinx.coroutines.Job? = null
+    private val sourcesLock = Any()
+    private var sourcesOn = false
     private var snapAnimator: ValueAnimator? = null
 
     private data class PanelLayoutKey(
@@ -547,13 +550,7 @@ class Sidebar @Inject constructor(
         // Start all Binder/sysfs/media/recorder sources off the Main Thread so frame 0 of the
         // opening spring animation never stalls on IPC.
         sourcesJob?.cancel()
-        sourcesJob = scope?.launch(Dispatchers.IO) {
-            overlay.bus.start()
-            overlay.fps.start()
-            overlay.brightness.start()
-            overlay.media.start()
-            overlay.record.connect()
-        }
+        sourcesJob = scope?.launch(Dispatchers.IO) { startPanelSources() }
     }
 
     /** Animates the panel out; the delayed removal covers a frame clock that never ticks. */
@@ -607,7 +604,6 @@ class Sidebar @Inject constructor(
     private fun destroyPanel() {
         main.removeCallbacks(forceRemove)
         sourcesJob?.cancel(); sourcesJob = null
-        val wasOpen = panelOpen.value
         panelOpen.value = false
         closing.value = false
         val v = panel
@@ -616,9 +612,7 @@ class Sidebar @Inject constructor(
         if (v != null) {
             runCatching { wm.removeViewImmediate(v) }
         }
-        if (wasOpen) {
-            releasePanelSources()
-        }
+        releasePanelSources()
         state.keyboard.value = false
         state.reset()
         overlay.widgets.editing.value = false
@@ -627,12 +621,33 @@ class Sidebar @Inject constructor(
         if (pkg != null) { handle?.visibility = View.VISIBLE; scheduleIdle() }
     }
 
+    /**
+     * The panel's sources are counted: the widgets and stats recording share them. Starting and
+     * releasing run on IO threads in any order, so each start is paired with exactly one release.
+     */
+    private fun CoroutineScope.startPanelSources() {
+        synchronized(sourcesLock) {
+            // Canceled: the panel closed before this ran, and there will be nothing to release.
+            if (sourcesOn || !isActive) return
+            sourcesOn = true
+            overlay.bus.start()
+            overlay.fps.start()
+            overlay.brightness.start()
+            overlay.media.start()
+            overlay.record.connect()
+        }
+    }
+
     private fun releasePanelSources() {
-        overlay.brightness.dispose()
-        overlay.fps.dispose()
-        overlay.bus.stop()
-        overlay.media.stop()
-        overlay.record.disconnect()
+        synchronized(sourcesLock) {
+            if (!sourcesOn) return
+            sourcesOn = false
+            overlay.brightness.dispose()
+            overlay.fps.dispose()
+            overlay.bus.stop()
+            overlay.media.stop()
+            overlay.record.disconnect()
+        }
     }
 
     private fun updatePanelLayout(focusable: Boolean, editWidgets: Boolean, blurRadius: Int, left: Boolean) {
