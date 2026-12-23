@@ -97,6 +97,8 @@ class Sidebar @Inject constructor(
 
     private var handle: ComposeView? = null
     private var panel: ComposeView? = null
+    /** [org.yasvara.pentas.overlay.monitor.WidgetOverlay.attachments] when [panel] was added. */
+    private var widgetsBelowPanel = 0
     private var scope: CoroutineScope? = null
     private var sourcesJob: kotlinx.coroutines.Job? = null
     private var snapAnimator: ValueAnimator? = null
@@ -475,6 +477,7 @@ class Sidebar @Inject constructor(
             if (existing == null || !v.isAttachedToWindow) {
                 wm.addView(v, panelParams)
                 panel = v
+                widgetsBelowPanel = overlay.widgets.attachments
             } else {
                 wm.updateViewLayout(v, panelParams)
             }
@@ -593,6 +596,11 @@ class Sidebar @Inject constructor(
         overlay.widgets.panelOpen.value = false
         if (mode != SidebarMode.MODE_GAME) Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
         if (pkg != null) { handle?.visibility = View.VISIBLE; scheduleIdle() }
+        // A widget turned on meanwhile is above the panel now: add the panel again, on top.
+        if (panel != null && overlay.widgets.attachments != widgetsBelowPanel) {
+            destroyPanel()
+            if (pkg != null) main.postDelayed(prewarmPanel, PREWARM_DELAY_MS)
+        }
     }
 
     /** Tears down the panel ComposeView completely on session end or configuration change. */
