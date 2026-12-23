@@ -686,6 +686,10 @@ class Sidebar @Inject constructor(
                 }
             }
         }
+        // The window stays warm between openings, its content doesn't: composed while hidden, the
+        // tiles, cards and animations would keep polling and drawing through the whole game.
+        if (!open) return
+
         val game = pkg
         if (comparing && game != null) {
             KelirCompare(game, onBack = { state.comparing.value = false }, onDone = { close() })
