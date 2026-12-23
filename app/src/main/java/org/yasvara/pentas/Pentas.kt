@@ -31,11 +31,12 @@ class Pentas : Hilt_Pentas() {
 
     private val recovery by lazy { getSharedPreferences("pentas_recovery", MODE_PRIVATE) }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var openActivities = 0
     private var startedActivities = 0
     private var sessionActive = false
 
     private val idleExitRunnable = Runnable {
-        if (!sessionActive && startedActivities == 0) {
+        if (!sessionActive && openActivities == 0) {
             banners.evictAll()
             icons.clear()
             Process.killProcess(Process.myPid())
@@ -58,21 +59,28 @@ class Pentas : Hilt_Pentas() {
         }
         // Only ":ui" exits when idle: the main process has to stay up.
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            // Created, not started: a screen in the background can hold unsaved edits.
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                openActivities++
+                cancelIdleExit()
+            }
+
+            override fun onActivityDestroyed(activity: Activity) {
+                openActivities = (openActivities - 1).coerceAtLeast(0)
+                scheduleIdleExitIfIdle()
+            }
+
             override fun onActivityStarted(activity: Activity) {
                 startedActivities++
-                cancelIdleExit()
             }
 
             override fun onActivityStopped(activity: Activity) {
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
-                scheduleIdleExitIfIdle()
             }
 
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityResumed(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
         })
     }
 
@@ -92,7 +100,7 @@ class Pentas : Hilt_Pentas() {
 
     private fun scheduleIdleExitIfIdle() {
         mainHandler.removeCallbacks(idleExitRunnable)
-        if (!sessionActive && startedActivities == 0) {
+        if (!sessionActive && openActivities == 0) {
             mainHandler.postDelayed(idleExitRunnable, IDLE_EXIT_DELAY_MS)
         }
     }
