@@ -19,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -143,6 +145,20 @@ fun Modifier.floatingReorderItem(
             }
         }
         .pointerInput(id, state) {
+            // The item's clickable gets the release first and takes a still long-press for a tap,
+            // so claim it on the initial pass. A drag has already cancelled that tap.
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val longTap = latestLongTap ?: continue
+                    if (state.draggingId != id || state.lifted || !event.changes.all { it.changedToUp() }) continue
+                    event.changes.forEach { it.consume() }
+                    state.reset()
+                    longTap()
+                }
+            }
+        }
+        .pointerInput(id, state) {
             var moved = false
             var totalCross = 0f
             var edgeTicks = 0
@@ -170,7 +186,6 @@ fun Modifier.floatingReorderItem(
                             haptics.play(HapticToken.EdgeSnap)
                             latestCommit()
                         }
-                        else -> latestLongTap?.invoke()
                     }
                 },
                 onDragCancel = {
