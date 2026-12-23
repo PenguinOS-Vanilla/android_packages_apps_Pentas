@@ -80,6 +80,10 @@ class WidgetOverlay @Inject constructor(
     val panelOpen = mutableStateOf(false)
     private val configRev = mutableIntStateOf(0)
 
+    /** Windows attached so far. One attached after the sidebar's panel sits above it. */
+    var attachments = 0
+        private set
+
     /** Top processes from Rust `pantaud` cgroup scanner (zero `top` forks, cached across tabs!). */
     val processes: StateFlow<List<ProcessUsage>> get() = bus.processes
 
@@ -171,7 +175,7 @@ class WidgetOverlay @Inject constructor(
                 if (v.isAttachedToWindow) {
                     runCatching { wm.updateViewLayout(v, p) }
                 } else {
-                    runCatching { wm.addView(v, p) }
+                    attach(v, p)
                 }
             }
             return
@@ -195,7 +199,7 @@ class WidgetOverlay @Inject constructor(
             p.flags = if (touchable) flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             else flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             v.visibility = View.VISIBLE
-            if (v.isAttachedToWindow) runCatching { wm.updateViewLayout(v, p) } else runCatching { wm.addView(v, p) }
+            if (v.isAttachedToWindow) runCatching { wm.updateViewLayout(v, p) } else attach(v, p)
         }
     }
 
@@ -417,6 +421,10 @@ class WidgetOverlay @Inject constructor(
             )
         }
         return (v to p).also { views[w] = it }
+    }
+
+    private fun attach(v: View, p: WindowManager.LayoutParams) {
+        if (runCatching { wm.addView(v, p) }.isSuccess) attachments++
     }
 
     private fun detachView(v: View) {
