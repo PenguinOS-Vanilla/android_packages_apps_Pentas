@@ -20,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
@@ -30,18 +29,18 @@ import org.yasvara.pentas.overlay.ui.Rail
 import org.yasvara.pentas.ui.tuning.TunerPreviewCard
 import org.yasvara.pentas.ui.tuning.TunerPreviewController
 
-/** Crisp M3 Expressive spatial spring for panel entrance. */
-internal val PanelOpenSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 480f)
+/** The panel growing out of its centre. */
+internal val PanelOpenSpring = spring<Float>(dampingRatio = 0.9f, stiffness = 220f)
 
-/** Critically damped snappy spring for panel dismissal. */
-internal val PanelCloseSpring = spring<Float>(dampingRatio = 1f, stiffness = 1600f)
+/** Quicker than the entrance: the game gets its touches back when this ends. */
+internal val PanelCloseSpring = spring<Float>(dampingRatio = 1f, stiffness = 700f)
 
-private const val CLOSED_SCALE = 0.96f
+private const val CLOSED_SCALE = 0.5f
 private const val SCALE_RANGE = 1f - CLOSED_SCALE
 private val SCRIM_BASE_COLOR = Color(0xB3000000)
 
 /**
- * Renders the sidebar panel chrome: GPU-only slide + subtle scale (`0.96f -> 1f`) in
+ * Renders the sidebar panel chrome: GPU-only growth and fade from the panel's centre in
  * [graphicsLayer], zero-recomposition [drawBehind] backdrop scrim, outside-tap dismissal,
  * and optional portrait [TunerPreviewCard].
  */
@@ -70,14 +69,8 @@ internal fun PanelChrome(
             val scale = 1f - progress * SCALE_RANGE
             scaleX = scale
             scaleY = scale
-            alpha = (1f - progress).coerceIn(0f, 1f)
-            if (isBottomCockpit && isLand) {
-                translationY = progress * 64.dp.toPx()
-                transformOrigin = TransformOrigin(0.5f, 1f)
-            } else {
-                translationX = progress * 120.dp.toPx() * if (onLeft) -1 else 1
-                transformOrigin = TransformOrigin(if (onLeft) 0f else 1f, 0.5f)
-            }
+            // Solid before it stops growing: a fade as long as the motion hides it.
+            alpha = ((1f - progress) * 1.5f).coerceIn(0f, 1f)
         }
         .pointerInput(Unit) { detectTapGestures { } }
 
