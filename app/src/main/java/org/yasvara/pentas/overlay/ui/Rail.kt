@@ -172,9 +172,10 @@ private fun ShortcutColumn(modifier: Modifier, close: () -> Unit) {
     val mode = o.session.mode
     val panelOpen by o.widgets.panelOpen
     val shortcutsRev by o.shortcuts.revision.collectAsState()
-    var topRecent by remember { mutableStateOf(emptyList<AppRef>()) }
-    var pinned by remember { mutableStateOf(emptyList<AppRef>()) }
-    var overflow by remember { mutableStateOf(emptyList<AppRef>()) }
+    val last = remember { o.shortcuts.lastRail(mode, o.pkg) }
+    var topRecent by remember { mutableStateOf(last.recent) }
+    var pinned by remember { mutableStateOf(last.pinned) }
+    var overflow by remember { mutableStateOf(last.overflow) }
     var rev by remember { mutableLongStateOf(0) }
     var loadedOnce by remember { mutableStateOf(false) }
 

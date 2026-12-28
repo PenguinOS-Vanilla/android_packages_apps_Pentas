@@ -262,7 +262,7 @@ fun FloatingAppDockColumn(
     val haptic = LocalHapticFeedback.current
     val view = LocalView.current
     val mode = o.session.mode
-    var apps by remember { mutableStateOf(emptyList<AppRef>()) }
+    var apps by remember { mutableStateOf(o.shortcuts.last(mode, o.pkg, maxApps)) }
     LaunchedEffect(mode, o.pkg) { apps = o.shortcuts.load(mode, o.pkg, maxApps) }
 
     Column(

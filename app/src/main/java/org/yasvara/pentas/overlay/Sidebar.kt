@@ -153,6 +153,8 @@ class Sidebar @Inject constructor(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { s ->
             s.launch { snapshotFlow { settings.stayAwakeState.value }.collect(::keepScreenOn) }
             s.launch { snapshotFlow { settings.lockBottomGestureState.value }.collect(::applyGestureLock) }
+            // So the first opening has its apps too.
+            s.launch { overlay.shortcuts.loadRail(sessionMode, packageName) }
         }
         scheduleIdle()
         main.postDelayed(prewarmPanel, PREWARM_DELAY_MS)
