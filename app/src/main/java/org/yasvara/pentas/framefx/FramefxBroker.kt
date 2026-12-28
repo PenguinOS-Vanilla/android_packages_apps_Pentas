@@ -6,6 +6,7 @@ package org.yasvara.pentas.framefx
 
 import android.os.Parcel
 import android.os.ServiceManager
+import org.yasvara.pentas.device.PlatformSupport
 
 /**
  * system_server's framefx broker: it keeps each game's channel sections, arms the game for its
@@ -80,6 +81,8 @@ object FramefxBroker {
         }.orEmpty()
 
     private fun <T> call(code: Int, write: Parcel.() -> Unit, read: Parcel.() -> T): T? {
+        // Looked up once per process: on a ROM without the broker, SELinux logs every further try.
+        if (!PlatformSupport.framefx) return null
         val broker = ServiceManager.checkService(SERVICE) ?: return null
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
