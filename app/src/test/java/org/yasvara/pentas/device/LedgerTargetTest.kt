@@ -15,7 +15,7 @@ class LedgerTargetTest {
         listOf(
             Target.Node("/sys/a"), Target.WriteOnlyNode("/sys/b"), Target.SecureSetting("s", null),
             Target.SystemSetting("y", null), Target.GlobalSetting("g", null), Target.Ringer, Target.Dnd,
-            Target.GameDnd, Target.ColorMode, Target.HwOverlays,
+            Target.AutoBrightness, Target.GameDnd, Target.ColorMode, Target.HwOverlays,
         ).forEach { target ->
             val resolved = Target.of(target.id)
             assertEquals(target, resolved)

@@ -75,6 +75,8 @@ class ControlPlane @Inject constructor(
     /** A ":ui" that died mid-game left its changes in the ledger; give them back. */
     private fun heal() {
         ledger.healDeadSession()
+        // A session that ended because the phone was locked could not give this back.
+        ledger.edit { if (!ledger.sessionLive()) release(Ledger.Target.AutoBrightness) }
     }
 
     /**

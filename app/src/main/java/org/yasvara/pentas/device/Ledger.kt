@@ -10,9 +10,13 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.hardware.display.ColorDisplayManager
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcel
+import android.os.PowerManager
 import android.os.Process
 import android.os.ServiceManager
 import android.os.SystemClock
@@ -22,6 +26,7 @@ import android.provider.Settings
 import android.service.notification.Condition
 import android.service.notification.ZenPolicy
 import android.util.Log
+import android.view.Display
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.json.JSONObject
 import org.yasvara.pentas.app.SettingsActivity
@@ -58,6 +63,9 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
         /** Assumed when [read] fails; null means the value before Pentas is unknown. */
         internal open val fallback: String? = null
 
+        /** See [LedgerBook.Io.canRestore]. */
+        internal open fun canRestore(c: Context): Boolean = true
+
         override fun equals(other: Any?) = other is Target && other.id == id
         override fun hashCode() = id.hashCode()
 
@@ -92,6 +100,42 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
             Target("global:$key", outlivesBoot = true) {
             override fun read(c: Context): String? = Settings.Global.getString(c.contentResolver, key)
             override fun write(c: Context, value: String) = Settings.Global.putString(c.contentResolver, key, value)
+        }
+
+        /**
+         * Auto brightness. Android forgets the level the user set once this goes off, and coming
+         * back on it picks one from the light sensor alone, the darkest in a dark room. So turning
+         * it on also sets the current level again, as if the user had dragged the slider there.
+         */
+        object AutoBrightness : Target("system:${Settings.System.SCREEN_BRIGHTNESS_MODE}", outlivesBoot = true) {
+            private val AUTO = Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC.toString()
+            private val setting = SystemSetting(Settings.System.SCREEN_BRIGHTNESS_MODE, null)
+
+            // shortcut: a light sensor slower than this loses the level, wait for its reading then
+            private const val SENSOR_MS = 300L
+
+            override fun read(c: Context) = setting.read(c)
+
+            /** The sensor is off with the screen, and Android ignores a level set without a reading. */
+            override fun canRestore(c: Context) =
+                c.getSystemService(PowerManager::class.java)?.isInteractive != false
+
+            override fun write(c: Context, value: String): Boolean {
+                if (value == AUTO) runCatching { keepLevel(c.getSystemService(DisplayManager::class.java)) }
+                    .onFailure { Log.w(TAG, "Brightness level not kept", it) }
+                return setting.write(c, value)
+            }
+
+            private fun keepLevel(dm: DisplayManager) {
+                val level = dm.getBrightness(Display.DEFAULT_DISPLAY)
+                // Holds the screen there until the sensor has a reading.
+                dm.setTemporaryBrightness(Display.DEFAULT_DISPLAY, level)
+                // Android ignores a level equal to the current one, so set its neighbour.
+                val set = if (level < 1f) Math.nextUp(level) else Math.nextDown(level)
+                Handler(Looper.getMainLooper()).postDelayed(
+                    { runCatching { dm.setBrightness(Display.DEFAULT_DISPLAY, set) } }, SENSOR_MS,
+                )
+            }
         }
 
         object Ringer : Target("ringer", outlivesBoot = true) {
@@ -205,6 +249,7 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
             internal fun of(id: String): Target? = when {
                 id.startsWith("node:") -> Node(id.removePrefix("node:"))
                 id.startsWith("wnode:") -> WriteOnlyNode(id.removePrefix("wnode:"))
+                id == AutoBrightness.id -> AutoBrightness
                 id.startsWith("secure:") -> SecureSetting(id.removePrefix("secure:"), null)
                 id.startsWith("system:") -> SystemSetting(id.removePrefix("system:"), null)
                 id.startsWith("global:") -> GlobalSetting(id.removePrefix("global:"), null)
@@ -229,7 +274,10 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
         fun hold(target: Target, value: String, session: Boolean = false, orig: String? = null): Boolean =
             book.hold(io, target.id, value, session, orig)
 
-        /** Gives [target] back its value from before Pentas, if it still holds Pentas's. */
+        /**
+         * Gives [target] back its value from before Pentas, if it still holds Pentas's. One that
+         * can't be given back yet stays held.
+         */
         fun release(target: Target): Boolean = book.release(io, target.id)
 
         /** Sets [target] to [value] and stops tracking it. */
@@ -253,6 +301,8 @@ class Ledger @Inject constructor(@ApplicationContext context: Context) {
         }
 
         override fun isWriteOnly(id: String) = Target.of(id) is Target.WriteOnlyNode
+
+        override fun canRestore(id: String) = Target.of(id)?.canRestore(app) != false
 
         override fun write(id: String, value: String): Boolean {
             val target = Target.of(id) ?: return false

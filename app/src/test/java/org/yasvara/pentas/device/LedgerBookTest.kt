@@ -18,6 +18,8 @@ class LedgerBookTest {
         val readOnly: Set<String> = emptySet(),
         val writeOnly: Set<String> = emptySet(),
     ) : LedgerBook.Io {
+        val notYet = mutableSetOf<String>()
+        override fun canRestore(id: String) = id !in notYet
         val live = mutableMapOf(*values)
         val writes = mutableListOf<Pair<String, String>>()
         override fun read(id: String) = if (id in writeOnly) null else live[id]
@@ -128,6 +130,34 @@ class LedgerBookTest {
         book.hold(io, bump, "1", session = true, orig = "0")
         assertTrue(book.release(io, bump))
         assertEquals(bump to "0", io.writes.last())
+    }
+
+    @Test
+    fun whatCantBeGivenBackYetStaysHeldUntilItCan() {
+        val auto = "system:screen_brightness_mode"
+        val io = FakeIo(auto to "1")
+        val book = LedgerBook("b1")
+        book.session = 42 to "b1"
+        book.hold(io, auto, "0", session = true, orig = null)
+
+        // Locked mid-game: the session ends, the setting waits.
+        io.notYet += auto
+        assertFalse(book.release(io, auto))
+        book.heal(io)
+        assertNull(book.session)
+        assertEquals("0", io.live[auto])
+
+        io.notYet.clear()
+        assertTrue(book.release(io, auto))
+        assertEquals("1", io.live[auto])
+        assertTrue(book.entries.isEmpty())
+
+        // Changed by the user meanwhile: theirs wins, and nothing is left waiting.
+        book.hold(io, auto, "0", session = true, orig = null)
+        io.notYet += auto
+        io.live[auto] = "1"
+        book.heal(io)
+        assertTrue(book.entries.isEmpty())
     }
 
     @Test

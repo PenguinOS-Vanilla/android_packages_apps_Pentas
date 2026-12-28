@@ -22,6 +22,9 @@ internal class LedgerBook(private val boot: String) {
          * read with EINVAL). It is taken to hold what Pentas last wrote, and every hold writes.
          */
         fun isWriteOnly(id: String): Boolean = false
+
+        /** False while [id] can't be given back yet; its entry then stays for a later [release]. */
+        fun canRestore(id: String): Boolean = true
     }
 
     /** What [id] holds now; a write-only target is taken to hold what Pentas last wrote. */
@@ -71,6 +74,7 @@ internal class LedgerBook(private val boot: String) {
     fun release(io: Io, id: String): Boolean {
         val e = entries[id] ?: return false
         val ours = live(io, id) == e.last
+        if (ours && !io.canRestore(id)) return false
         entries.remove(id)
         dirty = true
         return ours && io.write(id, e.orig)
@@ -88,6 +92,7 @@ internal class LedgerBook(private val boot: String) {
         for ((id, e) in entries.toList()) {
             if (!e.session) continue
             if (live(io, id) == e.last) {
+                if (!io.canRestore(id)) continue
                 io.write(id, e.base)
                 if (e.base != e.orig) {
                     e.last = e.base

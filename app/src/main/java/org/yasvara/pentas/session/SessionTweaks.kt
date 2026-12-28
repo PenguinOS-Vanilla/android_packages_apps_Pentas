@@ -52,7 +52,7 @@ class SessionTweaks @Inject constructor(
         val mode = GameDndMode.fromValue(settings.gameDndMode)
         ledger.edit {
             if (settings.noAutoBrightness) {
-                hold(AUTO_BRIGHTNESS, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL.toString(), session = true)
+                hold(Ledger.Target.AutoBrightness, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL.toString(), session = true)
             }
             if (settings.noThreeScreenshot) hold(THREE_SCREENSHOT, "0", session = true)
             holdGameDnd(mode)
@@ -107,13 +107,12 @@ class SessionTweaks @Inject constructor(
 
     private companion object {
         const val RINGER_KEEP = 3
-        val AUTO_BRIGHTNESS = Ledger.Target.SystemSetting(Settings.System.SCREEN_BRIGHTNESS_MODE, null)
         val THREE_SCREENSHOT = Ledger.Target.SystemSetting(SystemSettings.KEY_THREE_SCREENSHOT, "0")
         val HEADS_UP = Ledger.Target.GlobalSetting(Settings.Global.HEADS_UP_NOTIFICATIONS_ENABLED, "1")
 
         /** Dnd is only released: builds before Game DND held the system DND itself. */
         val TWEAKS = listOf(
-            AUTO_BRIGHTNESS, Ledger.Target.Ringer, HEADS_UP, THREE_SCREENSHOT,
+            Ledger.Target.AutoBrightness, Ledger.Target.Ringer, HEADS_UP, THREE_SCREENSHOT,
             Ledger.Target.GameDnd, Ledger.Target.Dnd,
         )
 
