@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.edit
+import androidx.core.graphics.drawable.toBitmap
+import androidx.core.graphics.drawable.toDrawable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -100,7 +102,7 @@ class Shortcuts @Inject constructor(
         val skip = setOfNotNull(exclude, context.packageName)
         val pins = pinned(mode).filter { it !in skip }
         val fill = if (pins.size >= slots) emptyList() else recent().filter { it !in skip && it !in pins }
-        (pins + fill).take(slots).mapNotNull(::ref)
+        (pins + fill).take(slots).mapNotNull(::railRef)
     }
 
     /**
@@ -126,9 +128,9 @@ class Shortcuts @Inject constructor(
         val overflowPkgs = if (remaining == 0) emptyList() else recents.filter { it !in used }.take(remaining)
 
         RailShortcuts(
-            recent = topPkgs.mapNotNull(::ref),
-            pinned = pinnedPkgs.mapNotNull(::ref),
-            overflow = overflowPkgs.mapNotNull(::ref),
+            recent = topPkgs.mapNotNull(::railRef),
+            pinned = pinnedPkgs.mapNotNull(::railRef),
+            overflow = overflowPkgs.mapNotNull(::railRef),
         )
     }
 
@@ -191,9 +193,17 @@ class Shortcuts @Inject constructor(
         AppRef(pkg, pm.getApplicationLabel(info).toString(), pm.getApplicationIcon(info))
     }.getOrNull()
 
+    /** [ref] with its icon already drawn at rail size: drawing it while composing stalls the panel as it opens. */
+    private fun railRef(pkg: String): AppRef? = ref(pkg)?.let { app ->
+        app.copy(icon = runCatching { app.icon?.toBitmap(RAIL_ICON_PX, RAIL_ICON_PX)?.toDrawable(context.resources) }.getOrNull())
+    }
+
     private companion object {
         const val WINDOW_MS = 14L * 24 * 60 * 60 * 1000
         const val KEY_RECENT_LAUNCHED = "recent_launched"
         const val MAX_RECORDED = 20
+
+        /** The size the rails ask for, so toBitmap there hands this bitmap back as it is. */
+        const val RAIL_ICON_PX = 96
     }
 }
